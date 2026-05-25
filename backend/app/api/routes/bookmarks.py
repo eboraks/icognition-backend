@@ -1200,10 +1200,21 @@ async def create_bookmark(
         
         # Check if we have content provided or need to fetch HTML
         _doc = None
-        
+
         # Normalize content - treat empty/whitespace as None
         content_provided = bookmark_data.content and bookmark_data.content.strip()
-        
+
+        # PDF URLs: ignore any extension-supplied HTML (it's the Chrome PDF viewer
+        # shell — useless), and fall through to the URL-fetch path. Server-side
+        # fetch + dispatch in document_service handles application/pdf via
+        # PdfContentService (see commits f03330e + 3852da4).
+        if content_provided and _is_pdf_url(bookmark_data.url):
+            logger.info(
+                f"PDF URL detected ({bookmark_data.url}); ignoring "
+                f"extension-supplied content and using server-side fetch."
+            )
+            content_provided = False
+
         # Handle NOT_AVAILABLE content case - create bookmark and document without AI analysis
         if bookmark_data.content == "NOT_AVAILABLE":
             logger.info(f"Content NOT_AVAILABLE for URL: {bookmark_data.url}, creating bookmark and document without AI analysis")
@@ -1731,6 +1742,29 @@ async def get_bookmarks_by_url(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to retrieve bookmarks by URL"
         )
+
+
+def _is_pdf_url(url: Optional[str]) -> bool:
+    """
+    Cheap URL-shape check for PDFs. Matches:
+    - https://example.com/paper.pdf
+    - https://example.com/paper.pdf?download=1
+    - https://example.com/path/to/file.PDF#page=5
+
+    Server-side fetch in document_service is the source of truth (it inspects
+    Content-Type), so a missed detection here just means we'd still fall back
+    to the HTML path before the server's response tells us otherwise. This
+    helper exists to short-circuit the extension-supplied-HTML detour for the
+    common case where the URL itself signals PDF.
+    """
+    if not url:
+        return False
+    try:
+        from urllib.parse import urlparse
+        path = (urlparse(url).path or "").lower()
+        return path.endswith(".pdf")
+    except Exception:
+        return False
 
 
 def _is_clean_text_content(content: str) -> bool:
