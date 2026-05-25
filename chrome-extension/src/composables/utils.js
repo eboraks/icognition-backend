@@ -58,23 +58,42 @@ export function formatUrlsAsLinks(text) {
 }
 
 export function cleanUrl(url) {
-    url = decodeURIComponent(url);
-    // Define the regex
-    const pageRegex = /(http.*:\/\/[a-zA-Z0-9:\/\.\-\@\%\_]*)/;
-
-    // Match the regex against the URL
-    const matches = url.match(pageRegex);
-
-    // Get the first match
-    let cleanUrl;
-    if (matches) {
-        cleanUrl = matches[0];
-    } else {
-        // If no match, use the URL as the page URL
-        cleanUrl = url;
+    // Strip the query string + fragment, preserve scheme + host + path.
+    // Intent: dedup-stable canonical form (e.g. `?utm_source=…`, `?mod=…`,
+    // `#section` all collapse to the same key).
+    //
+    // The previous implementation used a regex with a character allow-list
+    // that was missing several URL-valid path characters (`~`, `+`, `=`,
+    // `&`, etc.), which truncated URLs at the first "unallowed" char. The
+    // smoking-gun case: https://homepages.uc.edu/~user/file.pdf collapsed
+    // to https://homepages.uc.edu/, breaking PDF bookmarks and any URL
+    // with a `~user` path. Same root cause as the documented WSJ
+    // `?mod=…` bug — both vanish when we let the URL spec do the parsing.
+    if (!url) return url;
+    try {
+        const decoded = (() => {
+            try {
+                return decodeURIComponent(url);
+            } catch (e) {
+                // decodeURIComponent throws on malformed escapes — fine, use raw.
+                return url;
+            }
+        })();
+        const u = new URL(decoded);
+        // Only canonicalize for http(s). For other schemes (chrome-extension://,
+        // data:, file:, etc.) the URL spec makes `.origin` return the string
+        // "null", which would mangle the result — return the original instead.
+        if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+            return url;
+        }
+        // origin = scheme + "//" + host(+port). pathname preserves case + every
+        // path character verbatim. No query, no fragment.
+        return u.origin + u.pathname;
+    } catch (e) {
+        // Not a parseable URL (opaque blobs, malformed inputs, etc.) — fall
+        // back to the original string so callers don't crash on edge cases.
+        return url;
     }
-
-    return cleanUrl;
 }
 
 /**
