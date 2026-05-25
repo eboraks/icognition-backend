@@ -319,27 +319,37 @@ class DocumentService(UserIsolatedService[Document]):
         await self.session.commit()
         
         try:
-            # Fetch web page content
-            success, html_content, fetch_metadata = await fetch_web_page(document.url)
+            # Fetch web resource (HTML or PDF). accept_pdf=True lets PDF
+            # responses succeed and return raw bytes in the body slot.
+            success, body, fetch_metadata = await fetch_web_page(
+                document.url, accept_pdf=True
+            )
 
-            # Strip null bytes that PostgreSQL rejects
-            if html_content:
-                html_content = html_content.replace("\x00", "")
+            is_pdf = bool(fetch_metadata and fetch_metadata.get("is_binary"))
 
-            if success and html_content:
-                # Use HtmlContentService to parse content
-                html_service = HtmlContentService()
+            # Strip null bytes from text bodies (PostgreSQL TEXT rejects them).
+            # PDF bodies are bytes — we don't touch them here.
+            if body and not is_pdf:
+                body = body.replace("\x00", "")
 
-                # Extract all content and metadata
-                extraction_result = await html_service.extract_content(html_content, document.url)
-
-                # Update document with fetched content
-                document.raw_html = html_content
+            if success and body:
+                if is_pdf:
+                    from app.services.pdf_content_service import PdfContentService
+                    pdf_service = PdfContentService()
+                    extraction_result = await pdf_service.extract_content(body, document.url)
+                    document.content_type = "pdf"
+                    # raw_html stays empty for PDFs; the markdown lives in document.content.
+                else:
+                    # Use HtmlContentService to parse content
+                    html_service = HtmlContentService()
+                    extraction_result = await html_service.extract_content(body, document.url)
+                    document.raw_html = body
+                    document.content_type = "html"
 
                 # Update title if extracted title is better
                 if extraction_result.title and len(extraction_result.title) > len(document.title):
                     document.title = extraction_result.title
-                
+
                 # Store main content
                 if extraction_result.content:
                     document.content = extraction_result.content
