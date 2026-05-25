@@ -585,15 +585,27 @@ class DocumentService(UserIsolatedService[Document]):
     async def get_document_by_id(
         self,
         user_id: str,
-        document_id: int  # Document ID is now int
+        document_id: int  # Document ID is int (column is INTEGER)
     ) -> Optional[Document]:
-        """Get a specific document by ID for a user"""
-        
+        """Get a specific document by ID for a user.
+
+        Tolerates str input (several callers in this file and in
+        bookmarks._fetch_url_and_process_document pass `str(int_id)` — a
+        leftover from an aborted UUID refactor). Without this coercion
+        SQLAlchemy binds the parameter as VARCHAR and PostgreSQL raises
+        `operator does not exist: integer = character varying`.
+        """
+        try:
+            document_id = int(document_id)
+        except (TypeError, ValueError):
+            # Not a valid integer ID — no document can match.
+            return None
+
         query = select(Document).where(Document.id == document_id)
-        
+
         if not settings.DISABLE_AUTH:
             query = query.where(Document.user_id == user_id)
-        
+
         result = await self.session.execute(query)
         return result.scalar_one_or_none()
 
