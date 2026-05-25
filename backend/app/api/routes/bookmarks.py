@@ -1361,9 +1361,13 @@ async def create_bookmark(
                 f"bookmark {bookmark.id} created with document {_doc.id if _doc else 'None'}"
             )
         elif _doc is not None:
-            # URL-only stub: content will be fetched in background
+            # URL-only stub: content will be fetched in background.
+            # NOTE: gating on `not content_provided` (the normalized flag) — not
+            # bookmark_data.content — so PDF URLs flagged by _is_pdf_url above
+            # (which clear content_provided despite the extension supplying junk
+            # PDF-viewer HTML) correctly trigger the server-side fetch.
             needs_url_fetch = (
-                not bookmark_data.content  # no content provided by client
+                not content_provided  # no client-supplied content we trust
                 and not (_doc.content and _doc.content.strip())  # stub has no content yet
                 and _doc.url
                 and not (_doc.document_metadata and _doc.document_metadata.get("fetch_error"))
