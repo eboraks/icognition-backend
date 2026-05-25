@@ -512,7 +512,10 @@ const initChat = () => {
         // Title is rendered by the parent panel header — don't repeat it here.
 
         if (props.initialSummary.markdown_content) {
-            content += `<h4 class="font-semibold mb-1 mt-1">Content</h4><div class="mt-1">${marked.parse(props.initialSummary.markdown_content)}</div>`;
+            // No "Content" header — the markdown already begins with the
+            // document title (h1/h2 from DSPy analysis) and the panel header
+            // shows the title too. The extra label was just visual noise.
+            content += `<div class="mt-1">${marked.parse(props.initialSummary.markdown_content)}</div>`;
         }
         
         if (content) {
