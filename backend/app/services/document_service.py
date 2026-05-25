@@ -276,10 +276,10 @@ class DocumentService(UserIsolatedService[Document]):
         elif content_type == "text":
             # Wrap text content in basic HTML structure
             wrapped_html = f"<html><body><p>{content}</p></body></html>"
-            
+
             # Use provided title or default
             final_title = title or "Untitled Document"
-            
+
             document_data = {
                 "user_id": user.id,
                 "url": url,
@@ -288,7 +288,21 @@ class DocumentService(UserIsolatedService[Document]):
                 "content": content,
                 "content_source": "text",
             }
-        
+
+        elif content_type in ("url", "not_available"):
+            # Stub document: no content yet (URL will be fetched later) or
+            # content explicitly unavailable (e.g., paywall). Downstream code
+            # (fetch_and_update_document, the 3 background tasks) fills in
+            # or skips appropriately based on document.content_type.
+            document_data = {
+                "user_id": user.id,
+                "url": url,
+                "title": title or "Untitled Document",
+                "raw_html": "",
+                "content": content or "",
+                "content_source": content_type,
+            }
+
         else:
             raise ValueError(f"Unsupported content_type: {content_type}")
         
