@@ -59,7 +59,7 @@ dependencies = [
     # Google AI & Cloud
     "google-genai",
     "google-cloud-storage>=2.18.2",
-    # PDF Processing (to be removed)
+    # PDF Processing — used by app.services.pdf_content_service
     "pymupdf4llm>=0.0.13",
     # File Handling
     "aiofiles>=24.1.0",
