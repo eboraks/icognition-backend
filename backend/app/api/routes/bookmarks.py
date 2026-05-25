@@ -888,9 +888,18 @@ async def create_bookmark(
         
         # If both bookmark and document exist, check if update is needed
         if existing_bookmark and existing_document:
-            # Prepare content for comparison
+            # Prepare content for comparison.
+            # IMPORTANT: skip extension-supplied content for PDF URLs. The
+            # extension sends Chrome's empty PDF viewer shell HTML, which would
+            # otherwise overwrite the markdown we extracted server-side and
+            # destroy the document's content on every re-bookmark.
             new_raw_html = None
-            if bookmark_data.content and bookmark_data.content.strip() and bookmark_data.content != "NOT_AVAILABLE":
+            if (
+                bookmark_data.content
+                and bookmark_data.content.strip()
+                and bookmark_data.content != "NOT_AVAILABLE"
+                and not _is_pdf_url(bookmark_data.url)
+            ):
                 # If content is HTML, use it as raw_html
                 if not _is_clean_text_content(bookmark_data.content):
                     new_raw_html = sanitize_content_for_db(bookmark_data.content)
