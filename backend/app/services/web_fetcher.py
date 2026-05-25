@@ -324,34 +324,60 @@ class WebPageFetcher:
         if self.client:
             await self.client.aclose()
     
-    async def fetch_page(self, url: str, retry_with_browser: bool = True) -> Tuple[bool, Optional[str], Optional[Dict[str, Any]]]:
+    async def fetch_page(
+        self,
+        url: str,
+        retry_with_browser: bool = True,
+        accept_pdf: bool = False,
+    ) -> Tuple[bool, Optional[Any], Optional[Dict[str, Any]]]:
         """
-        Fetch web page content from URL with fallback to browser headers if Googlebot is blocked
-        
+        Fetch a web resource from URL with fallback to browser headers if Googlebot is blocked.
+
         Args:
-            url: URL to fetch
-            retry_with_browser: If True, retry with regular browser headers if Googlebot fails with 403
-            
+            url: URL to fetch.
+            retry_with_browser: If True, retry with regular browser headers if Googlebot fails with 403.
+            accept_pdf: If True, also accept application/pdf responses and return the raw bytes
+                in the body slot. Default False preserves the legacy contract — non-HTML
+                responses return (False, None, {...}).
+
         Returns:
-            Tuple of (success, html_content, metadata)
+            Tuple of (success, body, metadata).
+            - For HTML: body is the decoded str (as before).
+            - For PDFs (only when accept_pdf=True): body is raw bytes and
+              metadata['is_binary'] == True, metadata['content_type'] starts with 'application/pdf'.
         """
         try:
             logger.info(f"Fetching page: {url} (using Windows browser with Google Referer headers)")
-            
+
             # Detect page type and potential issues
             page_detection = self._detect_page_type(url)
-            
+
             # Log warnings for problematic domains
             if page_detection['warnings']:
                 for warning in page_detection['warnings']:
                     logger.warning(f"URL detection warning for {url}: {warning}")
-            
+
             response = await self.client.get(url)
             response.raise_for_status()
-            
+
             # Get content type
             content_type = response.headers.get('content-type', '').lower()
-            
+
+            # PDF branch (only when caller opted in). Skip all HTML-specific validation
+            # below — we don't have HTML to scan for JS placeholders, paywalls, etc.
+            if accept_pdf and 'application/pdf' in content_type:
+                pdf_bytes = response.content
+                logger.info(f"Fetched PDF: {url} ({len(pdf_bytes)} bytes)")
+                return True, pdf_bytes, {
+                    'status_code': response.status_code,
+                    'content_type': content_type,
+                    'content_length': len(pdf_bytes),
+                    'final_url': str(response.url),
+                    'headers': dict(response.headers),
+                    'page_detection': page_detection,
+                    'is_binary': True,
+                }
+
             # Check if it's HTML content
             if 'text/html' not in content_type:
                 logger.warning(f"Non-HTML content type: {content_type}")
@@ -450,10 +476,24 @@ class WebPageFetcher:
                     # Retry the request
                     response = await self.client.get(url)
                     response.raise_for_status()
-                    
+
                     # Get content type
                     content_type = response.headers.get('content-type', '').lower()
-                    
+
+                    # PDF branch (only when caller opted in) — same as the primary path above.
+                    if accept_pdf and 'application/pdf' in content_type:
+                        pdf_bytes = response.content
+                        logger.info(f"Fetched PDF on retry: {url} ({len(pdf_bytes)} bytes)")
+                        return True, pdf_bytes, {
+                            'status_code': response.status_code,
+                            'content_type': content_type,
+                            'content_length': len(pdf_bytes),
+                            'final_url': str(response.url),
+                            'headers': dict(response.headers),
+                            'page_detection': page_detection,
+                            'is_binary': True,
+                        }
+
                     # Check if it's HTML content
                     if 'text/html' not in content_type:
                         logger.warning(f"Non-HTML content type: {content_type}")
@@ -583,10 +623,18 @@ class WebPageFetcher:
 
 
 
-async def fetch_web_page(url: str, timeout: int = 30) -> Tuple[bool, Optional[str], Optional[Dict[str, Any]]]:
+async def fetch_web_page(
+    url: str,
+    timeout: int = 30,
+    accept_pdf: bool = False,
+) -> Tuple[bool, Optional[Any], Optional[Dict[str, Any]]]:
     """
-    Convenience function to fetch a web page
-    
+    Convenience function to fetch a web page.
+
+    When `accept_pdf=True`, PDF responses (application/pdf) succeed and the
+    second tuple slot is raw bytes (metadata['is_binary'] == True). Default
+    False preserves the legacy HTML-only contract.
+
     Args:
         url: URL to fetch
         timeout: Request timeout in seconds
@@ -595,4 +643,4 @@ async def fetch_web_page(url: str, timeout: int = 30) -> Tuple[bool, Optional[st
         Tuple of (success, html_content, metadata)
     """
     async with WebPageFetcher(timeout=timeout) as fetcher:
-        return await fetcher.fetch_page(url)
+        return await fetcher.fetch_page(url, accept_pdf=accept_pdf)
