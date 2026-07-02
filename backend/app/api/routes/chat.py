@@ -422,10 +422,7 @@ async def chat_websocket_endpoint(
     await manager.connect(websocket, user_id, channel=channel_name)
     logger.info(f"WebSocket connected for session {session_id}, user {user_id}")
     
-    # Get a database session for this WebSocket connection
-    async_gen = get_session()
-    db_session = await async_gen.__anext__()
-    
+    db_session = async_session()
     try:
         chat_session_service = ChatSessionService(db_session)
         

@@ -7,7 +7,7 @@ from typing import Optional, Dict, Any, List, Callable
 from datetime import datetime
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.database import get_session
+from app.db.database import async_session
 from app.services.content_analysis_service import get_content_analysis_service
 from app.utils.logging import get_logger
 
@@ -145,10 +145,7 @@ class ContentAnalysisTaskManager:
         """Run the actual analysis task"""
         try:
             # Get database session
-            session_gen = get_session()
-            session = await session_gen.__anext__()
-            
-            try:
+            async with async_session() as session:
                 # Get analysis service
                 analysis_service = get_content_analysis_service(session)
                 
@@ -166,9 +163,6 @@ class ContentAnalysisTaskManager:
                 })
                 
                 logger.info(f"Completed analysis task {task_id}")
-                
-            finally:
-                await session.close()
                 
         except Exception as e:
             logger.error(f"Error in analysis task {task_id}: {str(e)}")
@@ -188,10 +182,7 @@ class ContentAnalysisTaskManager:
         """Run the actual batch analysis task"""
         try:
             # Get database session
-            session_gen = get_session()
-            session = await session_gen.__anext__()
-            
-            try:
+            async with async_session() as session:
                 # Get analysis service
                 analysis_service = get_content_analysis_service(session)
                 
@@ -206,9 +197,6 @@ class ContentAnalysisTaskManager:
                 self._update_task_status(task_id, 'completed', result)
                 
                 logger.info(f"Completed batch analysis task {task_id}")
-                
-            finally:
-                await session.close()
                 
         except Exception as e:
             logger.error(f"Error in batch analysis task {task_id}: {str(e)}")

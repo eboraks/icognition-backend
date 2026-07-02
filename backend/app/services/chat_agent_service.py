@@ -99,7 +99,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from tenacity import RetryError
 from app.chat_workflows.research_graph import build_research_graph, fetch_graph_prompts
 
-from app.db.database import get_session, get_database_url
+from app.db.database import async_session, get_database_url
 from app.services.chat_session_service import ChatSessionService
 from app.services.document_service import DocumentService
 from app.services.prompt_service import get_prompt
@@ -224,9 +224,7 @@ class ChatAgentService:
         if not current_text or len(current_text) < 3:
             return ""
 
-        # Use async for so Python guarantees aclose() is called on the generator
-        # when the function exits (return or exception), properly releasing the connection.
-        async for db_session in get_session():
+        async with async_session() as db_session:
             try:
                 chat_session_service = ChatSessionService(db_session)
                 messages = await chat_session_service.get_session_messages(session_id, user_id)
@@ -304,10 +302,7 @@ class ChatAgentService:
         """
         logger.info(f"Starting stream for session {session_id}, user {user_id}, message length: {len(message)}")
         
-        # Get database session for this request
-        async_gen = get_session()
-        db_session = await async_gen.__anext__()
-        
+        db_session = async_session()
         try:
             # Load chat session to get scope information and thread_id
             chat_session_service = ChatSessionService(db_session)
@@ -571,9 +566,7 @@ class ChatAgentService:
                 logger.error(f"Error during agent streaming: {e}", exc_info=True)
                 yield {"type": "error", "content": f"\n\nError: {str(e)}"}
         finally:
-            # Close the database session
             await db_session.close()
-            logger.info(f"Closed database session for session {session_id}")
 
 _chat_agent_service: Optional[ChatAgentService] = None
 
