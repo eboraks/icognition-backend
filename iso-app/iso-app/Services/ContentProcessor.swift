@@ -174,7 +174,16 @@ class ContentProcessor: ObservableObject {
             AppLogger.content("User not authenticated, skipping backend sync", level: .warning)
             return
         }
-        
+
+        // Offline-first: the article is already saved in Core Data (source of truth).
+        // Only push to the backend when it's reachable; otherwise leave it Unsynced
+        // (backendBookmarkId == nil) so the manual Sync action can upload it later.
+        let (reachable, _) = await NetworkConnectivityTest.shared.testCurrentBackend()
+        guard reachable else {
+            AppLogger.content("Backend unreachable — saved '\(articleData.title)' locally as Unsynced", level: .info)
+            return
+        }
+
         AppLogger.content("Syncing article to backend: \(articleData.title)", level: .info)
         
         do {

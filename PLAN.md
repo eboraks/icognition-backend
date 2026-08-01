@@ -799,20 +799,23 @@ Previously scoped only to social writing (Phase 6.1). Now available in all sessi
 - [x] iOS polled `GET /documents/{id}` every 5s for AI content. **Done**: added `NotificationStreamService` (new file) — one persistent, user-scoped SSE connection to `GET /api/v1/notifications/stream` with Firebase auth, buffered event parsing, and exponential-backoff auto-reconnect. It handles `document_ready` (id from `data.id` or `data.document_id`), `progress_percentage`, `error`, and ignores `connected`/`heartbeat`. On `document_ready` it prefetches AI content and posts the same `.aiContentReady` NotificationCenter event polling used, so `DocumentDetailView` updates with no change. Lifecycle wired in `iso_appApp` via `scenePhase` (start on `.active`, stop on `.background`). `ContentProcessor` now polls **only when the stream is not connected** (offline fallback). Also added a `.documentProgress` notification (percentage) for future progress UI (10.4-ish).
 - **Test gate**: after capture, doc detail updates from an SSE `document_ready` event, not a timed poll. *(pending on-device verification.)*
 
-### 10.4 Chat feature parity (port from `ChatInterface.vue`)
-- [ ] Slash-command **skills** (`/research`, `/write_post`, `/write_comment`, `/fact_check`, `/summary`, `/email_draft`) → pass `skill=` to the stream endpoint.
-- [ ] **Citations**: render inline `<source web_id=…>` markers as tappable source chips with a detail popover.
-- [ ] **Comment option cards** (A/B/C) with copy-to-clipboard.
+### 10.4 Chat feature parity (port from `ChatInterface.vue`)  — skills done; citations/cards pending
+- [x] Slash-command **skills** (`/research`, `/write_post`, `/write_comment`, `/fact_check`, `/summary`, `/email_draft`, + aliases). **Done**: `ChatStore.skill(from:)` mirrors the web `SKILL_SHORTCUTS` map; `ChatStore.sendMessage` parses the leading `/cmd` and threads `skill` through `startStreamingResponse → streamResponse → SSEClient` (`&skill=`). Typing the command works; no autocomplete menu yet (ExyteChat owns the input — a menu is a separate build).
+- [ ] **Citations**: render inline `<source web_id=…>` markers as tappable source chips with a detail popover. **Blocked/scoped**: iOS chat renders via the ExyteChat package; a custom `messageBuilder` (rebuilds the whole bubble) is required, AND `SSEClient` must be fixed to parse the terminal event carrying `web_citations` (event-name mismatch flagged in recon — verify live). Deferred pending a decision.
+- [ ] **Comment option cards** (A/B/C) with copy-to-clipboard. **Scoped**: parseable purely from finalized text (no SSE change), but rendering needs an ExyteChat `messageBuilder` (rebuild bubble) or an out-of-ChatView panel. Deferred pending a decision.
 - **Test gate**: `/research` from iOS returns a cited answer; option cards are copyable.
 
 ### 10.5 Explorer tab
 - [ ] Replace the "Explorer — Coming Soon" placeholder (`ContentView.swift`) with the entity/knowledge browser, backed by `GET /documents/entities/tree` (already wired in `EntityTreeAPIService`) and/or the KG endpoints the web app uses.
 - **Test gate**: Explorer lists entities and filters the library.
 
-### 10.6 Capture & sync robustness (+ offline-first)
-- [ ] Align URL handling with the extension's `cleanUrl()` (strip query/fragment) so dedup keys match across clients.
-- [ ] Implement the offline-first behavior from `IPHONE_APP_OFFLINE_AND_SYNC_PLAN.md`: Core Data as source of truth, local HTML cache render, and a manual **Sync** action that batch-uploads unsynced articles when the backend is reachable.
-- **Test gate**: capture works airplane-mode; syncing later creates bookmarks and pulls back AI content.
+### 10.6 Capture & sync robustness (+ offline-first) ✅
+- [x] Align URL handling with the extension's `cleanUrl()`. **Done**: `URLCanonical.clean()` mirrors the extension (`origin + pathname`, http(s) only); used as the dedup key when merging local + backend articles.
+- [x] Offline-first per `IPHONE_APP_OFFLINE_AND_SYNC_PLAN.md`. **Done**:
+  - Capture is offline-first — `ContentProcessor.syncToBackend` connectivity-gates the auto-sync; if unreachable the article stays in Core Data as **Unsynced** (`backendBookmarkId == nil`).
+  - `LibraryView` is Core-Data-first: base list = `ContentManager.articles`, backend merged on top only when reachable (backend wins on URL collision for AI enrichment; local-only captures preserved). Reactively remerges on `contentManager.$articles`. Added an **online/offline status dot** + a **Sync button** (badge = unsynced count) calling `BackendSyncService.syncAllArticles()`.
+  - `DocumentDetailView` renders locally cached HTML from the App Group (`localCachedHTML()`) when the backend is unavailable/unsynced, so the Source tab works offline.
+- **Test gate**: capture works airplane-mode; syncing later creates bookmarks and pulls back AI content. *(pending on-device verification.)*
 
 ### 10.7 Auth against the cloud
 - [ ] Verify Firebase Google + Apple sign-in, token refresh, and shared-Keychain access-group flow work against the deployed backend (not just local with `DISABLE_AUTH`).

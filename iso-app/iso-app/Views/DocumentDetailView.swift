@@ -406,45 +406,45 @@ struct DocumentDetailView: View {
                     }
                 }
             } else {
-                AppLogger.ui("Failed to fetch document from backend", level: .error)
-                errorMessage = "Failed to load document content. Please try again."
-                showingError = true
-                
-                // Fallback to article content if available
-                if let articleContent = article.content, !articleContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    await MainActor.run {
-                        self.articleContent = articleContent
-                        self.isLoading = false
-                    }
-                } else {
-                    await MainActor.run {
-                        self.articleContent = ""
-                        self.isLoading = false
-                    }
+                AppLogger.ui("Failed to fetch document from backend — falling back to local HTML", level: .warning)
+
+                // Offline fallback: locally cached raw HTML, then stored article content.
+                let fallback = localCachedHTML() ?? article.content ?? ""
+                await MainActor.run {
+                    self.articleContent = fallback
+                    self.isLoading = false
                 }
             }
         } else {
-            AppLogger.ui("No backend document ID found, using article data", level: .warning)
-            
+            AppLogger.ui("No backend document ID — offline/unsynced, using local content", level: .info)
+
             // Fallback: Use AI content from article if available
             if let markdown = article.aiMarkdownContent, !markdown.isEmpty {
                 AppLogger.ui("Using AI content from article data", level: .info)
                 await updateArticleWithAIContent(markdownContent: markdown)
             }
-            
-            // Use content from article
-            if let articleContent = article.content, !articleContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                await MainActor.run {
-                    self.articleContent = articleContent
-                    self.isLoading = false
-                }
-            } else {
-                await MainActor.run {
-                    self.articleContent = ""
-                    self.isLoading = false
-                }
+
+            // Offline / unsynced: render locally cached HTML, then stored content.
+            let fallback = localCachedHTML() ?? article.content ?? ""
+            await MainActor.run {
+                self.articleContent = fallback
+                self.isLoading = false
             }
         }
+    }
+
+    /// Read the locally cached raw HTML from the App Group container so the
+    /// Source tab works offline (before the article is synced to the backend).
+    private func localCachedHTML() -> String? {
+        guard article.hasLocalHTML,
+              let path = article.htmlFilePath,
+              let url = SharedDataManager.shared.getHTMLFileURL(relativePath: path),
+              let html = try? String(contentsOf: url, encoding: .utf8),
+              !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        AppLogger.ui("Loaded locally cached HTML (\(html.count) chars) for offline view", level: .info)
+        return html
     }
     
     /// Updates the article with AI content

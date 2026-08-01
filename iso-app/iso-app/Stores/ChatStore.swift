@@ -174,23 +174,50 @@ class ChatStore: ObservableObject {
     
     func sendMessage(_ content: String) async {
         guard let session = activeSession else { return }
-        
-        // Optimistic update? Or wait for server?
-        // Let's wait for server to confirm user message saved
-        
+
+        // Detect a leading slash-command skill (e.g. "/research …") to steer the
+        // agent, mirroring the web app. The full content (command included) is
+        // still sent as the user message, matching web behavior.
+        let skill = Self.skill(from: content)
+        if let skill = skill {
+            print("🧭 Detected skill command: \(skill)")
+        }
+
         do {
             let userMessage = try await messageService.sendMessage(sessionId: session.id, content: content)
             messages.append(userMessage)
-            
+
             // Start streaming response
-            startStreamingResponse(sessionId: session.id, messageId: userMessage.id)
-            
+            startStreamingResponse(sessionId: session.id, messageId: userMessage.id, skill: skill)
+
         } catch {
             print("Error sending message: \(error)")
         }
     }
-    
-    private func startStreamingResponse(sessionId: Int, messageId: Int) {
+
+    /// Maps a leading slash-command to a backend skill key. Mirrors the web app's
+    /// SKILL_SHORTCUTS (ChatPanel.vue). Returns nil if there's no recognized command.
+    static func skill(from content: String) -> String? {
+        let trimmed = content.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasPrefix("/") else { return nil }
+        let token = trimmed.split(separator: " ", maxSplits: 1).first.map(String.init) ?? trimmed
+        let shortcuts: [String: String] = [
+            "/research": "research",
+            "/write_post": "write_social_media_post",
+            "/write_social_media_post": "write_social_media_post",
+            "/social_post": "write_social_media_post",
+            "/write_comment": "write_social_media_comment",
+            "/write_social_media_comment": "write_social_media_comment",
+            "/fact_check": "fact_check",
+            "/summary": "summary",
+            "/summarize": "summary",
+            "/email": "email_draft",
+            "/email_draft": "email_draft",
+        ]
+        return shortcuts[token.lowercased()]
+    }
+
+    private func startStreamingResponse(sessionId: Int, messageId: Int, skill: String? = nil) {
         Task { @MainActor in
             isStreaming = true
             streamingContent = ""
@@ -211,6 +238,7 @@ class ChatStore: ObservableObject {
         messageService.streamResponse(
             sessionId: sessionId,
             messageId: messageId,
+            skill: skill,
             onChunk: { [weak self] content in
                 Task { @MainActor in
                     guard let self = self else { return }

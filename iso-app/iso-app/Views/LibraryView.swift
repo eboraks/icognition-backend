@@ -12,17 +12,27 @@ import TreePicker
 /// Main library view for displaying saved articles with search and filtering
 struct LibraryView: View {
     @StateObject private var contentProcessor = ContentProcessor.shared
-    
-    // Backend is the source of truth - fetch documents from API
-    @State private var documents: [ArticleData] = []
+    @StateObject private var contentManager = ContentManager.shared
+
+    // Offline-first: Core Data (contentManager.articles) is the source of truth;
+    // backend documents enrich/merge on top when the backend is reachable.
+    @State private var backendDocuments: [ArticleData] = []
+    @State private var documents: [ArticleData] = []   // merged (local + backend)
     @State private var filteredArticles: [ArticleData] = []
     @State private var isLoading = false
+    @State private var isSyncing = false
+    @State private var isOnline = false
     @State private var searchText = ""
     @State private var showingEntityTreeFilter = false
     @State private var selectedArticle: ArticleData?
     @State private var showingDebugFiles = false
     @State private var entityTree: EntityTreeResponse?
     @State private var selectedEntityIds: Set<Int> = []
+
+    /// Local articles not yet pushed to the backend (Unsynced).
+    private var unsyncedCount: Int {
+        contentManager.articles.filter { $0.backendBookmarkId == nil }.count
+    }
     
     var body: some View {
         NavigationView {
@@ -40,8 +50,8 @@ struct LibraryView: View {
                 .padding(.horizontal)
                 .padding(.top, 4)
                 
-                // Filter and Sort Bar
-                HStack {
+                // Filter + Sync Bar
+                HStack(spacing: 12) {
                     Button(action: {
                         showingEntityTreeFilter = true
                     }) {
@@ -54,21 +64,40 @@ struct LibraryView: View {
                                 .frame(height: 2)
                         }
                     }
-                    
+
                     Spacer()
-                    
-                    Button(action: {
-                        // Sort action
-                    }) {
-                        Text("Sort")
-                            .font(.subheadline)
+
+                    // Connection status
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(isOnline ? Color.green : Color.gray)
+                            .frame(width: 8, height: 8)
+                        Text(isOnline ? "Online" : "Offline")
+                            .font(.caption)
                             .foregroundColor(.secondary)
                     }
-                    
-                    Text("Sort") // Placeholder for second sort option if needed
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
-                        .padding(.leading, 16)
+
+                    // Sync button (badge shows count of Unsynced local articles)
+                    Button(action: {
+                        Task { await syncNow() }
+                    }) {
+                        HStack(spacing: 4) {
+                            if isSyncing {
+                                ProgressView().scaleEffect(0.7)
+                            } else {
+                                Image(systemName: "arrow.triangle.2.circlepath")
+                            }
+                            if unsyncedCount > 0 {
+                                Text("\(unsyncedCount)")
+                                    .font(.caption)
+                                    .fontWeight(.semibold)
+                            }
+                            Text("Sync")
+                                .font(.subheadline)
+                        }
+                        .foregroundColor(isOnline && !isSyncing ? .blue : .secondary)
+                    }
+                    .disabled(!isOnline || isSyncing)
                 }
                 .padding(.horizontal)
                 .padding(.vertical, 8)
@@ -98,12 +127,16 @@ struct LibraryView: View {
             }
             .onAppear {
                 Task {
-                    await fetchDocumentsFromBackend()
+                    await refreshLibrary()
                     await fetchEntityTree()
                 }
             }
             .refreshable {
-                await fetchDocumentsFromBackend()
+                await refreshLibrary()
+            }
+            .onReceive(contentManager.$articles) { newArticles in
+                // A new capture (or sync) updated Core Data — remerge immediately.
+                rebuildAndFilter(local: newArticles)
             }
             .onChange(of: searchText) { _ in
                 filterArticles()
@@ -137,7 +170,7 @@ struct LibraryView: View {
         }
         .listStyle(PlainListStyle())
         .refreshable {
-            await fetchDocumentsFromBackend()
+            await refreshLibrary()
         }
     }
     
@@ -185,28 +218,58 @@ struct LibraryView: View {
     
     // MARK: - Helper Methods
     
-    /// Fetch documents from backend API (source of truth)
-    private func fetchDocumentsFromBackend() async {
-        AppLogger.ui("LibraryView: Fetching documents from backend", level: .info)
-        
-        await MainActor.run {
-            isLoading = true
+    /// Offline-first refresh: Core Data is always shown; the backend is merged
+    /// on top only when reachable. Works fully offline (shows local captures).
+    private func refreshLibrary() async {
+        // 1. Local Core Data is the source of truth — always load it first.
+        contentManager.loadArticles()
+
+        // 2. Probe connectivity; only pull the backend when it's reachable.
+        let (online, _) = await NetworkConnectivityTest.shared.testCurrentBackend()
+        await MainActor.run { self.isOnline = online }
+
+        guard online else {
+            AppLogger.ui("LibraryView: offline — showing local Core Data only", level: .info)
+            await MainActor.run { rebuildAndFilter() }
+            return
         }
-        
-        let fetchedDocuments = await DocumentsAPIService.shared.fetchAllDocuments()
-        
+
+        await MainActor.run { isLoading = true }
+        let fetched = await DocumentsAPIService.shared.fetchAllDocuments()
         await MainActor.run {
-            // Convert DocumentData to ArticleData
-            self.documents = fetchedDocuments.map { document in
-                DocumentsAPIService.shared.convertToArticleData(document)
-            }
-            
-            AppLogger.ui("LibraryView: Fetched \(self.documents.count) documents from backend", level: .info)
+            self.backendDocuments = fetched.map { DocumentsAPIService.shared.convertToArticleData($0) }
+            AppLogger.ui("LibraryView: fetched \(self.backendDocuments.count) backend docs; \(contentManager.articles.count) local", level: .info)
             isLoading = false
-            
-            // Apply filters after fetching
-            filterArticles()
+            rebuildAndFilter()
         }
+    }
+
+    /// Merge local (Core Data) + backend articles, deduped by canonical URL.
+    /// Backend wins on collision (it carries AI content + document id); local-only
+    /// (Unsynced) articles are preserved so captures show even before syncing.
+    private func mergeArticles(local: [ArticleData], backend: [ArticleData]) -> [ArticleData] {
+        var byKey: [String: ArticleData] = [:]
+        for a in local { byKey[URLCanonical.clean(a.url)] = a }
+        for b in backend { byKey[URLCanonical.clean(b.url)] = b }
+        return Array(byKey.values)
+    }
+
+    /// Recompute the merged list and reapply search/entity filters.
+    private func rebuildAndFilter(local: [ArticleData]? = nil) {
+        let localArticles = local ?? contentManager.articles
+        documents = mergeArticles(local: localArticles, backend: backendDocuments)
+        filterArticles()
+    }
+
+    /// Manually upload all Unsynced local articles to the backend, then refresh.
+    private func syncNow() async {
+        guard isOnline, !isSyncing else { return }
+        await MainActor.run { isSyncing = true }
+        AppLogger.ui("LibraryView: manual sync started (\(unsyncedCount) unsynced)", level: .info)
+        await BackendSyncService.shared.syncAllArticles()
+        await refreshLibrary()
+        await MainActor.run { isSyncing = false }
+        AppLogger.ui("LibraryView: manual sync finished", level: .info)
     }
     
     /// Fetch entity tree from backend for filtering
@@ -268,7 +331,7 @@ struct LibraryView: View {
     
     private func refreshContent() {
         Task {
-            await fetchDocumentsFromBackend()
+            await refreshLibrary()
         }
     }
     
