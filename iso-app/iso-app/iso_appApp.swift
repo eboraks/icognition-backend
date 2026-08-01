@@ -57,7 +57,8 @@ class AppDelegate: NSObject, UIApplicationDelegate {
 @main
 struct iso_appApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) var delegate
-    
+    @Environment(\.scenePhase) private var scenePhase
+
     init() {
         // Run Core Data migration on app launch
         Task {
@@ -68,12 +69,23 @@ struct iso_appApp: App {
             }
         }
     }
-    
+
     var body: some Scene {
         WindowGroup {
             ContentView()
                 .environment(\.managedObjectContext, CoreDataStack.shared.viewContext)
                 .preferredColorScheme(.light)
+                .onChange(of: scenePhase) { _, phase in
+                    // Keep the realtime notification stream alive only while foregrounded.
+                    switch phase {
+                    case .active:
+                        NotificationStreamService.shared.start()
+                    case .background:
+                        NotificationStreamService.shared.stop()
+                    default:
+                        break
+                    }
+                }
         }
     }
 }

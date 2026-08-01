@@ -7,7 +7,6 @@ from app.utils.langsmith_tracing import enable_langsmith_tracing
 from typing import Optional, List
 import uuid
 from bs4 import BeautifulSoup
-from contextlib import AbstractAsyncContextManager
 
 
 def _normalize_content(content) -> str:
@@ -115,9 +114,12 @@ except ImportError:
     logger.error("Failed to import AsyncPostgresSaver. Please ensure langgraph-checkpoint-postgres is installed.")
     raise
 
+from psycopg.rows import dict_row
+from psycopg_pool import AsyncConnectionPool
+
 # Global checkpointer instance (initialized lazily)
 _checkpointer: Optional[AsyncPostgresSaver] = None
-_checkpointer_cm: Optional[AbstractAsyncContextManager[AsyncPostgresSaver]] = None
+_checkpointer_pool: Optional[AsyncConnectionPool] = None
 
 
 async def get_checkpointer() -> AsyncPostgresSaver:
@@ -126,8 +128,8 @@ async def get_checkpointer() -> AsyncPostgresSaver:
     This maintains conversation state across requests.
     """
     global _checkpointer
-    global _checkpointer_cm
-    
+    global _checkpointer_pool
+
     if _checkpointer is not None:
         return _checkpointer
 
@@ -144,22 +146,48 @@ async def get_checkpointer() -> AsyncPostgresSaver:
     if is_remote_host(db_url) and "sslmode=" not in db_url:
         sep = "&" if "?" in db_url else "?"
         db_url = f"{db_url}{sep}sslmode=require"
-    
+
     try:
         logger.info("Initializing LangGraph PostgreSQL checkpointer...")
-        _checkpointer_cm = AsyncPostgresSaver.from_conn_string(db_url)
-        _checkpointer = await _checkpointer_cm.__aenter__()
-        # setup() creates the necessary tables and indexes. 
+        # Neon scales its compute to zero when idle and kills open connections
+        # ("AdminShutdown: terminating connection due to administrator command").
+        # A single from_conn_string() connection never recovers from that. Back the
+        # checkpointer with a pool that (a) validates each connection before use
+        # (check_connection == pre-ping, so dead sockets are discarded/replaced) and
+        # (b) closes idle connections before Neon's suspend gets to them.
+        _checkpointer_pool = AsyncConnectionPool(
+            conninfo=db_url,
+            min_size=0,          # let it drain to zero to match Neon scale-to-zero
+            max_size=5,
+            max_idle=60.0,       # close idle conns after 60s (< Neon idle suspend)
+            open=False,
+            check=AsyncConnectionPool.check_connection,  # pre-ping: drop dead conns
+            kwargs={
+                # AsyncPostgresSaver requires autocommit + dict rows. prepare_threshold=0
+                # avoids stale server-side prepared statements after a reconnect.
+                "autocommit": True,
+                "row_factory": dict_row,
+                "prepare_threshold": 0,
+            },
+        )
+        await _checkpointer_pool.open(wait=True, timeout=15.0)
+        _checkpointer = AsyncPostgresSaver(_checkpointer_pool)
+        # setup() creates the necessary tables and indexes.
         # By calling this during startup, we avoid deadlocks with request transactions.
         await _checkpointer.setup()
         logger.info("✅ LangGraph PostgreSQL checkpointer initialized successfully")
     except Exception as e:
         logger.error(f"❌ Failed to initialize checkpointer: {e}", exc_info=True)
         # Reset globals if initialization failed so it can be retried
+        if _checkpointer_pool is not None:
+            try:
+                await _checkpointer_pool.close()
+            except Exception:
+                pass
         _checkpointer = None
-        _checkpointer_cm = None
+        _checkpointer_pool = None
         raise
-        
+
     return _checkpointer
 
 

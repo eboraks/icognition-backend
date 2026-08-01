@@ -795,9 +795,9 @@ Previously scoped only to social writing (Phase 6.1). Now available in all sessi
 - [x] `BackendEnvironmentManager.swift` previously defined only Development (localhost + **hardcoded device IP**) and Staging. **Done**: added a **Production** env (`https://api.icognition.ai`), and made the dev device host an **editable Settings field** persisted in UserDefaults (`developmentHost`, default `192.168.86.206`) — no recompile when the LAN IP changes. Editable field added to `SettingsView.swift` (shown when Development is selected, with a live "resolves to" preview).
 - **Test gate**: Settings can switch Dev/Staging/Prod and edit the dev host live. *(Prod URL is a placeholder until Phase 9 deploys the cloud.)*
 
-### 10.3 Real-time processing via SSE (replace polling)
-- [ ] iOS polls `GET /documents/{id}` every 5s for AI content. The backend now exposes `GET /api/v1/notifications/stream` (SSE, `notifications.py:113`) which the extension uses for `document_ready` / `progress_percentage` / `error`. Adopt it (keep polling as offline fallback).
-- **Test gate**: after capture, the doc detail updates from an SSE event, not a timed poll.
+### 10.3 Real-time processing via SSE (replace polling) ✅
+- [x] iOS polled `GET /documents/{id}` every 5s for AI content. **Done**: added `NotificationStreamService` (new file) — one persistent, user-scoped SSE connection to `GET /api/v1/notifications/stream` with Firebase auth, buffered event parsing, and exponential-backoff auto-reconnect. It handles `document_ready` (id from `data.id` or `data.document_id`), `progress_percentage`, `error`, and ignores `connected`/`heartbeat`. On `document_ready` it prefetches AI content and posts the same `.aiContentReady` NotificationCenter event polling used, so `DocumentDetailView` updates with no change. Lifecycle wired in `iso_appApp` via `scenePhase` (start on `.active`, stop on `.background`). `ContentProcessor` now polls **only when the stream is not connected** (offline fallback). Also added a `.documentProgress` notification (percentage) for future progress UI (10.4-ish).
+- **Test gate**: after capture, doc detail updates from an SSE `document_ready` event, not a timed poll. *(pending on-device verification.)*
 
 ### 10.4 Chat feature parity (port from `ChatInterface.vue`)
 - [ ] Slash-command **skills** (`/research`, `/write_post`, `/write_comment`, `/fact_check`, `/summary`, `/email_draft`) → pass `skill=` to the stream endpoint.

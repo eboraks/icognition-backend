@@ -195,10 +195,15 @@ class ContentProcessor: ObservableObject {
                     documentId: response.documentId != nil ? String(response.documentId!) : nil
                 )
                 
-                // Trigger AI content polling if document_id is available
+                // Prefer the realtime SSE notification stream; fall back to polling
+                // only when it isn't connected (offline / backend unreachable).
                 if let documentId = response.documentId {
-                    AppLogger.content("Starting AI content polling for document \(documentId)", level: .info)
-                    DocumentPollingService.shared.startPolling(documentId: String(documentId))
+                    if NotificationStreamService.shared.isConnected {
+                        AppLogger.content("Realtime stream active — awaiting document_ready for \(documentId) via SSE", level: .info)
+                    } else {
+                        AppLogger.content("SSE not connected — falling back to polling for document \(documentId)", level: .info)
+                        DocumentPollingService.shared.startPolling(documentId: String(documentId))
+                    }
                 } else {
                     AppLogger.content("No document_id in response yet", level: .warning)
                 }
