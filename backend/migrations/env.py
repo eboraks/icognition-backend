@@ -15,6 +15,14 @@ connection_string = os.getenv("DATABASE_URL")
 if not connection_string:
     raise ValueError("DATABASE_URL is not set")
 
+# Alembic runs synchronously. Force the installed sync driver (psycopg v3):
+# a bare postgresql:// URL would default to psycopg2 (not installed), and an
+# asyncpg URL can't be used by a sync engine.
+if connection_string.startswith("postgresql+asyncpg://"):
+    connection_string = connection_string.replace("postgresql+asyncpg://", "postgresql+psycopg://", 1)
+elif connection_string.startswith("postgresql://"):
+    connection_string = connection_string.replace("postgresql://", "postgresql+psycopg://", 1)
+
 
 # Add the project root to the Python path
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))

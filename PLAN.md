@@ -1,7 +1,9 @@
 # iCognition — Implementation Plan
 
-**Approach**: Infrastructure first → UI unification → Social comment writing → Knowledge graph
+**Approach**: Infrastructure first → UI unification → Social comment writing → Knowledge graph → **Cloud redeploy (Neon) → iOS app refresh**
 **Tracking**: Check off tasks as completed (`- [x]`). Each phase has a clear test gate before moving on.
+
+> **Current focus (2026-07): Phases 9 & 10.** The backend DB has moved from the paid always-on Cloud SQL Postgres to **Neon** (serverless, scale-to-zero — see `instructions/` and project memory `neon-db-migration`). The cloud stack (Cloud Build / Cloud Run / Firebase) is stale and still wired for Cloud SQL, and the native iOS app (`iso-app/`) has drifted behind the current backend API and the Chrome extension's features. Phase 9 gets the cloud running again on Neon; Phase 10 brings the iOS app back to parity and points it at the cloud.
 
 ---
 
@@ -716,6 +718,122 @@ Previously scoped only to social writing (Phase 6.1). Now available in all sessi
 
 ---
 
+## Phase 9 — Cloud Deployment Refresh (Neon + Cloud Run + Firebase)
+
+**Goal**: Get the backend and web app running in the cloud again, now backed by **Neon** instead of the always-on Cloud SQL Postgres — and shut the old database down so billing actually stops.
+
+### Background: What's stale (audited 2026-07)
+- **`backend/cloudbuild-backend.yaml`** — current pipeline, but still Cloud-SQL-shaped: `--add-cloudsql-instances stg-icognition:us-central1:sm-stg-icongition-psql` on the Cloud Run deploy, a Cloud SQL Proxy download+socket in the Alembic migration step, and VPC connector `run-sql-connector` / egress `private-ranges-only`. Neon is reached over the **public internet with TLS** — none of that is needed.
+- **`buildconfig/cloudbuild.yaml`** — older duplicate; references Cloud SQL `stg-icognition:us-central1:pg17-icog-dev`, `INSTANCE_CONNECTION_NAME`, and a **different** Cloud Run service name (`icognition-api-scv` vs `icognition-api`). Stale.
+- **Root `Dockerfile`** — legacy `pip` build, superseded by `backend/Dockerfile` (uv-based, port 8080). 
+- **`backend/app/core/config.py`** — legacy `CONNECTION_NAME`, `CENTRAL_DB_ICOG_*` settings left over from Cloud SQL.
+- **Secret Manager** — `DATABASE_URL` / `DB_CONNECTION_URL` secret still holds a Cloud SQL connection string.
+- **DB layer is already Neon-ready** (`backend/app/db/database.py`: strips `sslmode`/`channel_binding`, TLS via `connect_args`, 10s cold-start timeout, `-pooler` detection). Alembic (`migrations/env.py`) coerces to `postgresql+psycopg://`. No app-code changes needed for Neon.
+
+### 9.1 Point the deployed backend at Neon
+- [ ] Update the Secret Manager secret used for `DATABASE_URL` to the Neon **direct** endpoint URL (NOT `-pooler` — the LangGraph `AsyncPostgresSaver` checkpointer and asyncpg both break under PgBouncer transaction pooling). See memory `neon-db-migration`.
+- [ ] Confirm the Neon project has the schema at head and `vector` + `pg_trgm` extensions (already done for the dev branch; verify the branch the cloud will use).
+- **Test gate**: `gcloud run services describe icognition-api` shows the Neon secret wired; a one-off Cloud Run job / local run against the prod secret connects and `SELECT version()` returns Neon PG 18.
+
+### 9.2 De-Cloud-SQL the backend build pipeline
+- [ ] In `backend/cloudbuild-backend.yaml`: remove the `_CLOUDSQL_INSTANCE` substitution, the `--add-cloudsql-instances` flag on deploy, and the Cloud SQL Proxy download/socket logic in the migration + entity-merge steps. Run `alembic upgrade head` directly against `DATABASE_URL` (Neon).
+- [ ] Decide on VPC connector: with Neon over public internet it's not required; remove `--vpc-connector` / `--vpc-egress` unless something else needs it.
+- **Test gate**: a `gcloud builds submit --config backend/cloudbuild-backend.yaml` run builds, migrates against Neon, and deploys a healthy revision; `/ping` returns 200.
+
+### 9.3 Consolidate & retire stale configs
+- [ ] Delete or archive `buildconfig/cloudbuild.yaml` and the root `Dockerfile`; standardize on `backend/Dockerfile` + `backend/cloudbuild-backend.yaml`.
+- [ ] Reconcile the Cloud Run **service name** (pick one: `icognition-api`) and update anything referencing the old `icognition-api-scv` URL (incl. `chrome-extension/MIGRATION_NOTES.md`).
+- **Test gate**: repo has exactly one backend Dockerfile and one backend Cloud Build config; grep finds no remaining `cloudsql`/`INSTANCE_CONNECTION_NAME` references.
+
+### 9.4 Tune Cloud Run for a scale-to-zero Neon direct endpoint
+- [ ] Cap `--max-instances` low (e.g. 2–3) and keep `pool_size=5` — the **direct** (non-pooled) Neon endpoint has a finite connection limit; many Cloud Run instances × pool could exhaust it. For a single user this is comfortable, but set the ceiling explicitly.
+- [ ] Accept/handle **double cold-start** (Cloud Run scale-to-zero + Neon scale-to-zero): first request after idle wakes both. The 10s asyncpg connect timeout already tolerates Neon wake; consider `--min-instances 0` (cheapest) vs `1` (warm) trade-off.
+- **Test gate**: after 10+ min idle, first request succeeds within timeout; sustained requests don't hit Neon "too many connections".
+
+### 9.5 Backend config cleanup
+- [ ] Remove/deprecate `CONNECTION_NAME`, `CENTRAL_DB_ICOG_*` from `config.py` and the corresponding `.env` keys.
+- **Test gate**: app boots; `pytest` green.
+
+### 9.6 Firebase auth + web-app redeploy
+- [ ] Verify the `FIREBASE_SERVICE_ACCOUNT_JSON` secret is current; confirm `DISABLE_AUTH=false` in cloud and token verification works.
+- [ ] Redeploy the Vue web app to Firebase Hosting (project `icognition-app`, `frontend/cloudbuild-frontend.yaml`, `--mode staging`). Confirm `VITE_APP_API_BASE_URL` (`.env.staging` → `https://stg.api.icognition.ai`) resolves to the refreshed Cloud Run service, and that `BACKEND_CORS_ORIGINS` / `config.py` CORS allows the hosting domain + the Chrome extension id.
+- **Test gate**: web app loads from the Firebase URL, signs in with Firebase, and lists documents from the Neon-backed API.
+
+### 9.7 Migrate prod data into Neon & decommission Cloud SQL  ← the actual cost saving
+- [ ] Run `scripts/sync_local_to_neon.py` up to full (`--limit` grown in batches) so the Neon prod branch has the real bookmarks/documents/embeddings. (If prod data lives in Cloud SQL rather than local, add/point `--source` at it.)
+- [ ] Verify counts + spot-check AI content and embeddings on Neon.
+- [ ] **Stop/delete the old Cloud SQL instance** (`sm-stg-icongition-psql` / `pg17-icog-dev`) and remove its secrets — this is what ends the recurring cost.
+- **Test gate**: Neon row counts match expectations; the app runs for a day with Cloud SQL off and nothing breaks.
+
+### 9.8 End-to-end cloud smoke test
+- [ ] Chrome extension (staging env) + web app both work against the deployed backend: capture a bookmark → processing notification → AI summary → streaming chat.
+- **Test gate**: full capture→summary→chat loop passes in the cloud.
+
+### Phase 9 Complete Checklist
+- [ ] Deployed backend runs on Neon (direct endpoint), no Cloud SQL Proxy / VPC connector
+- [ ] One canonical backend Dockerfile + Cloud Build config; stale duplicates removed
+- [ ] Cloud Run instance ceiling tuned for Neon; cold-start verified
+- [ ] Web app redeployed to Firebase Hosting and talking to the Neon-backed API
+- [ ] Prod data in Neon; **old Cloud SQL instance shut down (billing stopped)**
+- [ ] End-to-end extension + web smoke test green
+
+---
+
+## Phase 10 — iOS App Refresh & Parity (`iso-app/`)
+
+**Goal**: Bring the native SwiftUI app back in line with the current backend API and the Chrome extension's feature set, and point it at the refreshed cloud backend. Most recent work landed in the extension and never reached iOS, so the app has concrete drift — including at least one broken call.
+
+> Cross-reference: `instructions/IPHONE_APP_OFFLINE_AND_SYNC_PLAN.md` (offline-first + restyle) and project memory `iphone-app-offline-direction`. The app is single-user and primarily a **bookmark-capture + read** tool; chat/search parity is lower priority than capture reliability.
+
+### 10.1 Fix drifted / broken backend calls  ✅ (code complete; dedup pending on-device verify)
+- [x] **`/bookmarks/find` is broken on iOS**: `BackendSyncService` called `?url={url}`, but the backend requires `?query={url}` (`backend/app/api/routes/bookmarks.py:1455`). Dedup silently failed → duplicate bookmarks. **Fixed** in `BackendSyncService.swift:110` (`?url=`→`?query=`). *(pending on-device verification: capture same URL twice → no duplicate.)*
+- [x] Chat streaming: backend `GET /api/v1/chat/sessions/{id}/stream` takes `message_id: int` (`chat.py:254`) and an optional `skill` (`chat.py:255`). `message_id` was already sent correctly. **Done**: added an optional `skill` param threaded through `SSEClient.streamChatResponse` → `ChatMessageService.streamResponse` (defaults to `nil`, URL-encoded, appended as `&skill=`). Slash-command parsing that feeds it is 10.4.
+- [x] Reconcile the `POST /bookmarks/` payload. **Verified compatible, no change**: iOS `BackendBookmarkCreateRequest` (`url, title, description, content, metadata`) is an exact match for the backend `BookmarkCreateRequest`; `metadata: Optional[Dict[str, Any]]` accepts iOS's richer metadata and the extension's `{}`.
+- **Test gate**: capturing an already-saved URL returns the existing bookmark (no duplicate); a chat message streams tokens back on device.
+
+### 10.2 Backend environment configuration ✅
+- [x] `BackendEnvironmentManager.swift` previously defined only Development (localhost + **hardcoded device IP**) and Staging. **Done**: added a **Production** env (`https://api.icognition.ai`), and made the dev device host an **editable Settings field** persisted in UserDefaults (`developmentHost`, default `192.168.86.206`) — no recompile when the LAN IP changes. Editable field added to `SettingsView.swift` (shown when Development is selected, with a live "resolves to" preview).
+- **Test gate**: Settings can switch Dev/Staging/Prod and edit the dev host live. *(Prod URL is a placeholder until Phase 9 deploys the cloud.)*
+
+### 10.3 Real-time processing via SSE (replace polling)
+- [ ] iOS polls `GET /documents/{id}` every 5s for AI content. The backend now exposes `GET /api/v1/notifications/stream` (SSE, `notifications.py:113`) which the extension uses for `document_ready` / `progress_percentage` / `error`. Adopt it (keep polling as offline fallback).
+- **Test gate**: after capture, the doc detail updates from an SSE event, not a timed poll.
+
+### 10.4 Chat feature parity (port from `ChatInterface.vue`)
+- [ ] Slash-command **skills** (`/research`, `/write_post`, `/write_comment`, `/fact_check`, `/summary`, `/email_draft`) → pass `skill=` to the stream endpoint.
+- [ ] **Citations**: render inline `<source web_id=…>` markers as tappable source chips with a detail popover.
+- [ ] **Comment option cards** (A/B/C) with copy-to-clipboard.
+- **Test gate**: `/research` from iOS returns a cited answer; option cards are copyable.
+
+### 10.5 Explorer tab
+- [ ] Replace the "Explorer — Coming Soon" placeholder (`ContentView.swift`) with the entity/knowledge browser, backed by `GET /documents/entities/tree` (already wired in `EntityTreeAPIService`) and/or the KG endpoints the web app uses.
+- **Test gate**: Explorer lists entities and filters the library.
+
+### 10.6 Capture & sync robustness (+ offline-first)
+- [ ] Align URL handling with the extension's `cleanUrl()` (strip query/fragment) so dedup keys match across clients.
+- [ ] Implement the offline-first behavior from `IPHONE_APP_OFFLINE_AND_SYNC_PLAN.md`: Core Data as source of truth, local HTML cache render, and a manual **Sync** action that batch-uploads unsynced articles when the backend is reachable.
+- **Test gate**: capture works airplane-mode; syncing later creates bookmarks and pulls back AI content.
+
+### 10.7 Auth against the cloud
+- [ ] Verify Firebase Google + Apple sign-in, token refresh, and shared-Keychain access-group flow work against the deployed backend (not just local with `DISABLE_AUTH`).
+- **Test gate**: signed-in device calls authenticated endpoints; 401→refresh→retry works.
+
+### 10.8 Device / TestFlight validation
+- [ ] Full loop on a physical device against the cloud: Share-Extension capture → sync → summary → chat.
+- **Test gate**: end-to-end passes on-device via the Production environment.
+
+### Phase 10 Complete Checklist
+- [x] `/bookmarks/find` dedup fixed; no duplicate bookmarks *(pending on-device verification)*
+- [x] Dev/Staging/**Prod** environments; no hardcoded IP (dev host is an editable Settings field)
+- [ ] Processing updates arrive via SSE notifications
+- [ ] Chat parity: skills + citations + comment cards
+- [ ] Explorer tab implemented
+- [ ] Offline-first capture + manual sync working
+- [ ] Firebase auth verified against the cloud backend
+- [ ] End-to-end on-device test green
+
+---
+
 ## Implementation Approach Recommendation
 
 ### How to Work Through This
@@ -726,6 +844,7 @@ Previously scoped only to social writing (Phase 6.1). Now available in all sessi
 2. **Test gates are mandatory.** They are not optional polish — they confirm the change worked.
 3. **Commit after each numbered task** (1.1, 1.2, etc.) so you can bisect if something breaks.
 4. **Phase 4 (social comments) can start in parallel with Phase 3** since they touch different parts of the codebase (backend vs frontend).
+5. **Phase 9 (cloud) before Phase 10 (iOS).** The iOS app should target a working cloud backend, so refresh the deployment first. Within Phase 9, do 9.1–9.6 (get the cloud green on Neon) before 9.7 (decommission Cloud SQL) — never delete the old DB until the new one is proven in production. Within Phase 10, do 10.1 (broken/drifted API calls) first; the rest is additive.
 
 ### Tooling To Add Along The Way
 - `pytest-asyncio` fixtures for all new async service tests
@@ -745,4 +864,4 @@ Previously scoped only to social writing (Phase 6.1). Now available in all sessi
 - `[x]` Complete
 - `[!]` Blocked — needs investigation
 
-*Last updated: 2026-03-03*
+*Last updated: 2026-07-02 — added Phase 9 (Cloud Deployment Refresh on Neon) and Phase 10 (iOS App Refresh & Parity)*

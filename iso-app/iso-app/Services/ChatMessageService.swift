@@ -25,6 +25,7 @@ class ChatMessageService {
     func streamResponse(
         sessionId: Int,
         messageId: Int,
+        skill: String? = nil,
         onChunk: @escaping (String) -> Void,
         onEnd: @escaping () -> Void,
         onError: @escaping (Error) -> Void
@@ -32,6 +33,7 @@ class ChatMessageService {
         sseClient.streamChatResponse(
             sessionId: sessionId,
             messageId: messageId,
+            skill: skill,
             onChunk: onChunk,
             onEnd: onEnd,
             onError: onError

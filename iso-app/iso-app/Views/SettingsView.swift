@@ -62,7 +62,27 @@ struct SettingsView: View {
                         .padding(.vertical, 8)
                     }
                 }
-                
+
+                // Editable host for Development on a physical device (no recompile needed).
+                if selectedEnvironment == .development {
+                    Section(header: Text("Development Host")) {
+                        Text("Your Mac's LAN IP (or hostname) running the local backend on port 8000. The Simulator always uses localhost.")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .padding(.vertical, 4)
+
+                        TextField("192.168.x.x", text: $environmentManager.developmentHost)
+                            .textFieldStyle(RoundedBorderTextFieldStyle())
+                            .keyboardType(.numbersAndPunctuation)
+                            .autocorrectionDisabled(true)
+                            .textInputAutocapitalization(.never)
+
+                        Text("Resolves to: \(environmentManager.currentEnvironment.baseURL)")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
+                }
+
                 Section {
                     HStack {
                         Image(systemName: "info.circle.fill")

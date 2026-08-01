@@ -99,7 +99,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from tenacity import RetryError
 from app.chat_workflows.research_graph import build_research_graph, fetch_graph_prompts
 
-from app.db.database import async_session, get_database_url
+from app.db.database import async_session, get_database_url, is_remote_host
 from app.services.chat_session_service import ChatSessionService
 from app.services.document_service import DocumentService
 from app.services.prompt_service import get_prompt
@@ -138,6 +138,12 @@ async def get_checkpointer() -> AsyncPostgresSaver:
         db_url = db_url.replace("postgresql+asyncpg://", "postgresql://", 1)
     elif db_url.startswith("postgresql+psycopg://"):
         db_url = db_url.replace("postgresql+psycopg://", "postgresql://", 1)
+
+    # Managed Postgres (e.g. Neon) requires TLS. get_database_url() strips
+    # sslmode for asyncpg, so re-add it here for the psycopg-based checkpointer.
+    if is_remote_host(db_url) and "sslmode=" not in db_url:
+        sep = "&" if "?" in db_url else "?"
+        db_url = f"{db_url}{sep}sslmode=require"
     
     try:
         logger.info("Initializing LangGraph PostgreSQL checkpointer...")

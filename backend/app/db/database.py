@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sess
 from sqlalchemy import text, create_engine
 import asyncio
 from typing import AsyncGenerator
+from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
 import os
 
 from app.core.config import settings
@@ -13,24 +14,62 @@ from app.utils.logging import get_logger
 
 logger = get_logger(__name__)
 
+# libpq-style query params that the asyncpg driver does NOT accept as connect args.
+# (SSL is enabled via connect_args={"ssl": ...} instead — see _async_connect_args.)
+_ASYNCPG_UNSUPPORTED_QUERY = {"sslmode", "channel_binding"}
+
+
+def _host_of(url: str) -> str:
+    return (urlsplit(url).hostname or "").lower()
+
+
+def is_remote_host(url: str) -> bool:
+    """True for a managed/remote DB (e.g. Neon) that requires TLS; False for local."""
+    return _host_of(url) not in ("", "localhost", "127.0.0.1")
+
+
+def _strip_query_keys(url: str, keys: set[str]) -> str:
+    parts = urlsplit(url)
+    kept = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k not in keys]
+    return urlunsplit(parts._replace(query=urlencode(kept)))
+
 
 def get_database_url() -> str:
-    """Get the async database URL"""
+    """Get the async (asyncpg) database URL, with driver-incompatible params stripped."""
     if settings.DATABASE_URL:
+        url = settings.DATABASE_URL
         # Convert any postgresql URL to asyncpg format
-        if settings.DATABASE_URL.startswith("postgresql://"):
-            return settings.DATABASE_URL.replace("postgresql://", "postgresql+asyncpg://", 1)
-        elif settings.DATABASE_URL.startswith("postgresql+pg8000://"):
-            return settings.DATABASE_URL.replace("postgresql+pg8000://", "postgresql+asyncpg://", 1)
-        return settings.DATABASE_URL
-    
+        if url.startswith("postgresql://"):
+            url = url.replace("postgresql://", "postgresql+asyncpg://", 1)
+        elif url.startswith("postgresql+pg8000://"):
+            url = url.replace("postgresql+pg8000://", "postgresql+asyncpg://", 1)
+        # asyncpg rejects sslmode/channel_binding as query params — strip them.
+        return _strip_query_keys(url, _ASYNCPG_UNSUPPORTED_QUERY)
+
     # Build URL from individual components
     return f"postgresql+asyncpg://{settings.DB_USER}:{settings.DB_PASSWORD}@{settings.DB_HOST}:{settings.DB_PORT}/{settings.DB_NAME}"
 
 
+def _async_connect_args(url: str) -> dict:
+    """asyncpg connect args. Enables TLS for remote (Neon) and tolerates cold starts."""
+    if is_remote_host(url):
+        args = {
+            "timeout": 10.0,   # Neon scale-to-zero can take a few seconds to wake
+            "ssl": True,       # Neon requires TLS
+        }
+        # If a PgBouncer (pooled) endpoint is used, disable asyncpg's prepared
+        # statement cache so it works under transaction pooling.
+        if "-pooler." in _host_of(url):
+            args["statement_cache_size"] = 0
+        return args
+    return {"timeout": 3.0}  # Local: fail fast if DB is unreachable
+
+
+_async_database_url = get_database_url()
+
 # Create async engine with connection pooling
 engine = create_async_engine(
-    get_database_url(),
+    _async_database_url,
     echo=False,  # Set to True for SQL query logging
     future=True,
     pool_size=5,
@@ -38,7 +77,7 @@ engine = create_async_engine(
     pool_timeout=5,
     pool_recycle=1800,  # Recycle connections after 30 minutes
     pool_pre_ping=True,  # Verify connections before use
-    connect_args={"timeout": 3.0}  # Fail fast if DB is unreachable
+    connect_args=_async_connect_args(_async_database_url),
 )
 
 # Create async session factory
@@ -83,7 +122,8 @@ def get_sync_connection():
         if sync_db_url.startswith("postgresql://"):
             sync_db_url = sync_db_url.replace("postgresql://", "postgresql+psycopg://", 1)
 
-    engine = create_engine(sync_db_url)
+    connect_args = {"sslmode": "require"} if is_remote_host(sync_db_url) else {}
+    engine = create_engine(sync_db_url, connect_args=connect_args)
     return engine.connect()
 
 

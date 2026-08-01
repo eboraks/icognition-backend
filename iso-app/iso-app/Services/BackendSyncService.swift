@@ -107,7 +107,9 @@ class BackendSyncService {
     /// Checks if a bookmark exists for the given URL
     private func checkBookmarkExists(url: String) async -> BookmarkData? {
         let encodedURL = url.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
-        let endpoint = "/bookmarks/find?url=\(encodedURL)"
+        // Backend's GET /bookmarks/find requires the `query` param (bookmarks.py:1455);
+        // sending `url` here returned 422 and silently created duplicate bookmarks.
+        let endpoint = "/bookmarks/find?query=\(encodedURL)"
         
         do {
             let (data, statusCode) = try await httpClient.get(endpoint: endpoint, requiresAuth: true)

@@ -35,20 +35,26 @@ class SSEClient: NSObject {
     func streamChatResponse(
         sessionId: Int,
         messageId: Int,
+        skill: String? = nil,
         onChunk: @escaping (String) -> Void,
         onEnd: @escaping () -> Void,
         onError: @escaping (Error) -> Void
     ) {
         // Cancel any existing task
         cancelStream()
-        
+
         self.onChunk = onChunk
         self.onEnd = onEnd
         self.onError = onError
-        
+
         let baseURL = HTTPClient.shared.baseURL
         // ✅ CORRECT - Using query parameter, not path parameter
-        let endpoint = "/api/v1/chat/sessions/\(sessionId)/stream?message_id=\(messageId)"
+        var endpoint = "/api/v1/chat/sessions/\(sessionId)/stream?message_id=\(messageId)"
+        // Optional slash-command skill (backend chat.py:255); ties into Phase 10.4.
+        if let skill = skill?.trimmingCharacters(in: .whitespacesAndNewlines), !skill.isEmpty,
+           let encoded = skill.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+            endpoint += "&skill=\(encoded)"
+        }
         guard let url = URL(string: "\(baseURL)\(endpoint)") else {
             onError(SSEError.invalidResponse)
             return
