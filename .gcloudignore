@@ -1,0 +1,39 @@
+# Keep `gcloud builds submit` uploads small — the backend Cloud Build only needs
+# the `backend/` tree (its Docker step builds from `-f backend/Dockerfile backend/`).
+# (GitHub-triggered builds ignore this file; it only affects local source uploads.)
+
+.git/
+.gitignore
+
+# Other apps in the monorepo — not part of the backend image
+frontend/
+iso-app/
+chrome-extension/
+notebooks/
+docs/
+instructions/
+logs/
+database-init/
+buildconfig/
+
+# JS deps / build artifacts anywhere
+**/node_modules/
+**/dist/
+**/.next/
+
+# Python caches / local venvs
+**/__pycache__/
+**/*.pyc
+**/.venv/
+**/.pytest_cache/
+**/.mypy_cache/
+**/.ruff_cache/
+
+# Local env / secrets — never upload
+**/.env
+**/.env.*
+!**/.env.example
+
+# OS / editor cruft
+.DS_Store
+.claude/

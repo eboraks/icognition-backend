@@ -30,13 +30,7 @@ class Settings(BaseSettings):
     DB_NAME: str = os.getenv("DB_NAME", "icog_dev_db")
     DB_USER: str = os.getenv("DB_USER", "app")
     DB_PASSWORD: str = os.getenv("DB_PASSWORD", "2214")
-    
-    # Central Database Configuration
-    CONNECTION_NAME: Optional[str] = os.getenv("CONNECTION_NAME")
-    CENTRAL_DB_ICOG_USER: Optional[str] = os.getenv("CENTRAL_DB_ICOG_USER")
-    CENTRAL_DB_ICOG_PASSWORD: Optional[str] = os.getenv("CENTRAL_DB_ICOG_PASSWORD")
-    CENTRAL_DB_ICOG_NAME: Optional[str] = os.getenv("CENTRAL_DB_ICOG_NAME")
-    
+
     # CORS Configuration
     BACKEND_CORS_ORIGINS: List[str] = [
         "chrome-extension://oeilkphkfimekfadiflbljknbhfmppej",

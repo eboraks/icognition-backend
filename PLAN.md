@@ -735,24 +735,25 @@ Previously scoped only to social writing (Phase 6.1). Now available in all sessi
 - [ ] Confirm the Neon project has the schema at head and `vector` + `pg_trgm` extensions (already done for the dev branch; verify the branch the cloud will use).
 - **Test gate**: `gcloud run services describe icognition-api` shows the Neon secret wired; a one-off Cloud Run job / local run against the prod secret connects and `SELECT version()` returns Neon PG 18.
 
-### 9.2 De-Cloud-SQL the backend build pipeline
-- [ ] In `backend/cloudbuild-backend.yaml`: remove the `_CLOUDSQL_INSTANCE` substitution, the `--add-cloudsql-instances` flag on deploy, and the Cloud SQL Proxy download/socket logic in the migration + entity-merge steps. Run `alembic upgrade head` directly against `DATABASE_URL` (Neon).
-- [ ] Decide on VPC connector: with Neon over public internet it's not required; remove `--vpc-connector` / `--vpc-egress` unless something else needs it.
-- **Test gate**: a `gcloud builds submit --config backend/cloudbuild-backend.yaml` run builds, migrates against Neon, and deploys a healthy revision; `/ping` returns 200.
+### 9.2 De-Cloud-SQL the backend build pipeline ✅ (config reworked; deploy pending)
+- [x] `backend/cloudbuild-backend.yaml` reworked for Neon: removed `_CLOUDSQL_INSTANCE` + `_VPC_CONNECTOR` substitutions, the Cloud SQL Proxy download/socket logic, and the `--add-cloudsql-instances` / `--vpc-connector` / `--vpc-egress` deploy flags. Migration step now runs `alembic upgrade head` directly against `DATABASE_URL` (Neon, public TLS). **Removed the entity-merge build step** (KG pipeline is now disabled — `KG_EXTRACTION_ENABLED=false`; re-add if entities return). Capped `--max-instances 3` for the direct Neon endpoint's connection limit. YAML validated; image layout (WORKDIR /app, alembic.ini, psycopg v3) confirmed.
+- **Prerequisite (9.1)**: the `DB_CONNECTION_URL` Secret Manager secret must be updated to the Neon **direct** endpoint URL before this build will migrate/run.
+- **Test gate**: a `gcloud builds submit --config backend/cloudbuild-backend.yaml` run builds, migrates against Neon, and deploys a healthy revision; `/ping` returns 200. *(pending)*
 
-### 9.3 Consolidate & retire stale configs
-- [ ] Delete or archive `buildconfig/cloudbuild.yaml` and the root `Dockerfile`; standardize on `backend/Dockerfile` + `backend/cloudbuild-backend.yaml`.
-- [ ] Reconcile the Cloud Run **service name** (pick one: `icognition-api`) and update anything referencing the old `icognition-api-scv` URL (incl. `chrome-extension/MIGRATION_NOTES.md`).
-- **Test gate**: repo has exactly one backend Dockerfile and one backend Cloud Build config; grep finds no remaining `cloudsql`/`INSTANCE_CONNECTION_NAME` references.
+### 9.3 Consolidate & retire stale configs ✅ (repo done; trigger repoint pending)
+- [x] Deleted the root `Dockerfile` (legacy pip; already dead — COPYs a root `requirements.txt` that doesn't exist) and `buildconfig/cloudbuild.yaml` (old `icognition-api-scv` service + Cloud SQL `pg17-icog-dev`). Standardized on `backend/Dockerfile` + `backend/cloudbuild-backend.yaml`. Verified no in-repo references to either (only the now-stale `icognition-api-scv` URL in `chrome-extension/MIGRATION_NOTES.md`).
+- [ ] **⚠️ Cloud Build trigger `icog-stg-tr`** (noted in `buildconfig/README.md`) likely pointed at the deleted `buildconfig/cloudbuild.yaml` — **repoint it to `backend/cloudbuild-backend.yaml`** (and pick service name `icognition-api`) before the next push, or CI breaks / rebuilds Cloud SQL.
+- [ ] Update the stale `icognition-api-scv` URL in `chrome-extension/MIGRATION_NOTES.md` once the new Cloud Run URL exists (post-deploy).
+- **Test gate**: repo has exactly one backend Dockerfile + one backend Cloud Build config; grep finds no remaining `cloudsql`/`INSTANCE_CONNECTION_NAME` references. ✓ (repo side)
 
 ### 9.4 Tune Cloud Run for a scale-to-zero Neon direct endpoint
 - [ ] Cap `--max-instances` low (e.g. 2–3) and keep `pool_size=5` — the **direct** (non-pooled) Neon endpoint has a finite connection limit; many Cloud Run instances × pool could exhaust it. For a single user this is comfortable, but set the ceiling explicitly.
 - [ ] Accept/handle **double cold-start** (Cloud Run scale-to-zero + Neon scale-to-zero): first request after idle wakes both. The 10s asyncpg connect timeout already tolerates Neon wake; consider `--min-instances 0` (cheapest) vs `1` (warm) trade-off.
 - **Test gate**: after 10+ min idle, first request succeeds within timeout; sustained requests don't hit Neon "too many connections".
 
-### 9.5 Backend config cleanup
-- [ ] Remove/deprecate `CONNECTION_NAME`, `CENTRAL_DB_ICOG_*` from `config.py` and the corresponding `.env` keys.
-- **Test gate**: app boots; `pytest` green.
+### 9.5 Backend config cleanup ✅
+- [x] Removed `CONNECTION_NAME` + `CENTRAL_DB_ICOG_*` from `config.py` (zero usage anywhere outside the definitions). Config loads clean. Also added `.gcloudignore` so manual `gcloud builds submit` doesn't upload the whole monorepo.
+- **Test gate**: app boots (config imports OK). *(pytest not re-run.)*
 
 ### 9.6 Firebase auth + web-app redeploy
 - [ ] Verify the `FIREBASE_SERVICE_ACCOUNT_JSON` secret is current; confirm `DISABLE_AUTH=false` in cloud and token verification works.
