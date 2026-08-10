@@ -36,7 +36,15 @@ struct ContentView: View {
                         Text("Library")
                     }
                     .tag(0)
-                
+
+                // Browse Tab — in-app authenticated browser + capture (paywalled sites)
+                InAppBrowserView()
+                    .tabItem {
+                        Image(systemName: "globe")
+                        Text("Browse")
+                    }
+                    .tag(4)
+
                 // Q&A Tab
                 ChatSessionListView()
                     .tabItem {

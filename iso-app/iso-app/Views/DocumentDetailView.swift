@@ -33,7 +33,10 @@ struct DocumentDetailView: View {
     
     // AI content from backend
     @State private var aiMarkdownContent: String?
-    
+
+    // In-app browser (Flow B: fetch full text for paywalled captures)
+    @State private var showingBrowser = false
+
     // Tab selection
     @State private var selectedTab: DocumentTab = .keyPoints
     
@@ -53,6 +56,14 @@ struct DocumentDetailView: View {
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     HStack {
+                        // Fetch full text — opens the in-app browser (logged-in) to
+                        // re-capture the full article, bypassing server-side paywalls.
+                        Button(action: {
+                            showingBrowser = true
+                        }) {
+                            Image(systemName: "doc.text.magnifyingglass")
+                        }
+
                         // AI Refresh Button
                         Button(action: {
                             Task {
@@ -61,12 +72,18 @@ struct DocumentDetailView: View {
                         }) {
                             Image(systemName: "sparkles")
                         }
-                        
+
                         Button("Done") {
                             presentationMode.wrappedValue.dismiss()
                         }
                     }
                 }
+            }
+            .sheet(isPresented: $showingBrowser, onDismiss: {
+                // Re-capture may have updated the backend content — reload it.
+                Task { await loadArticleContent() }
+            }) {
+                InAppBrowserView(captureURL: article.url)
             }
             .onAppear {
                 Task {
@@ -306,10 +323,21 @@ struct DocumentDetailView: View {
                         .font(.headline)
                         .foregroundColor(.secondary)
                     
-                    Text("This document doesn't have content available. The content may be processing or unavailable.")
+                    Text("This document doesn't have content available. It may be paywalled, still processing, or unavailable.")
                         .font(.body)
                         .foregroundColor(.secondary)
                         .multilineTextAlignment(.center)
+
+                    Button(action: { showingBrowser = true }) {
+                        Label("Read & capture full text", systemImage: "doc.text.magnifyingglass")
+                            .fontWeight(.semibold)
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 12)
+                            .background(Color.blue)
+                            .cornerRadius(24)
+                    }
+                    .padding(.top, 4)
                 }
                 .padding()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

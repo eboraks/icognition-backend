@@ -825,6 +825,15 @@ Previously scoped only to social writing (Phase 6.1). Now available in all sessi
 - [ ] Full loop on a physical device against the cloud: Share-Extension capture → sync → summary → chat.
 - **Test gate**: end-to-end passes on-device via the Production environment.
 
+### 10.9 Authenticated in-app capture (paywalled sites) ✅
+**Problem**: sharing from native apps (WSJ/Substack/X) gives the backend only a URL; it fetches unauthenticated → paywall preview. The user's subscription session lives in each app's sandbox.
+**Solution**: capture the fully-rendered HTML *on-device where the user is logged in*, instead of impersonating them server-side.
+- [x] `InAppBrowserView` — a `WKWebView` browser with a **persistent** website data store (logins to wsj.com/substack.com/x.com stick across launches), address bar + back/forward/reload, and a **Save** button that extracts `document.documentElement.outerHTML`.
+- [x] `WebCaptureService.capture(url,title,html)` — saves to Core Data first (offline-first), then POSTs the full HTML to `/bookmarks/`. Re-capturing an existing URL updates it: the backend detects changed `raw_html`, resets AI content, and reprocesses (`bookmarks.py:973-1002`). Only extracted HTML leaves the device — no cookies/credentials.
+- [x] **Flow A** — new **Browse** bottom tab (`InAppBrowserView(showsDoneButton:false)`).
+- [x] **Flow B** — **"Fetch full text"** button in `DocumentDetailView` (toolbar + Source empty state) opens the browser at the article URL with `autoCapture` → re-captures full text and reloads. Bridges the Share-from-native-app habit.
+- **Test gate**: log into WSJ in the Browse tab, open a paywalled article, Save → full text captured; or on a paywalled capture tap "Fetch full text" → content upgrades. *(pending on-device verification.)*
+
 ### Phase 10 Complete Checklist
 - [x] `/bookmarks/find` dedup fixed; no duplicate bookmarks *(pending on-device verification)*
 - [x] Dev/Staging/**Prod** environments; no hardcoded IP (dev host is an editable Settings field)
