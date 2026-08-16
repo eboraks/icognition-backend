@@ -110,47 +110,66 @@ struct DocumentDetailView: View {
     
     // MARK: - Tabbed Interface Views
     
+    @ViewBuilder
     private var articleHeaderView: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            // Article title
-            Text(article.title)
-                .font(.title2)
-                .fontWeight(.bold)
-                .multilineTextAlignment(.leading)
-            
-            // Article metadata
-            HStack {
+        if selectedTab == .chat {
+            // Compact header on Chat — reclaim vertical space for the conversation.
+            // (The full title is still visible in the navigation bar.)
+            HStack(spacing: 6) {
                 Image(systemName: "newspaper")
                     .foregroundColor(.secondary)
                     .font(.caption)
-                
-                Text(article.domain)
+                Text(article.title)
                     .font(.subheadline)
-                    .foregroundColor(.secondary)
-                
-                Text("•")
-                    .foregroundColor(.secondary)
-                
-                Text(article.savedAt, formatter: dateFormatter)
-                    .font(.subheadline)
-                    .foregroundColor(.secondary)
+                    .fontWeight(.semibold)
+                    .lineLimit(1)
+                Spacer()
             }
-            
-            // Author info (if available)
-            if let metadata = article.metadata, let author = metadata.author {
+            .padding(.horizontal)
+            .padding(.vertical, 6)
+            .background(Color(.systemBackground))
+        } else {
+            VStack(alignment: .leading, spacing: 12) {
+                // Article title
+                Text(article.title)
+                    .font(.title2)
+                    .fontWeight(.bold)
+                    .multilineTextAlignment(.leading)
+
+                // Article metadata
                 HStack {
-                    Image(systemName: "person.circle")
+                    Image(systemName: "newspaper")
                         .foregroundColor(.secondary)
                         .font(.caption)
-                    
-                    Text("By \(author)")
+
+                    Text(article.domain)
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+
+                    Text("•")
+                        .foregroundColor(.secondary)
+
+                    Text(article.savedAt, formatter: dateFormatter)
                         .font(.subheadline)
                         .foregroundColor(.secondary)
                 }
+
+                // Author info (if available)
+                if let metadata = article.metadata, let author = metadata.author {
+                    HStack {
+                        Image(systemName: "person.circle")
+                            .foregroundColor(.secondary)
+                            .font(.caption)
+
+                        Text("By \(author)")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                    }
+                }
             }
+            .padding()
+            .background(Color(.systemBackground))
         }
-        .padding()
-        .background(Color(.systemBackground))
     }
     
     private var tabSelectorView: some View {
