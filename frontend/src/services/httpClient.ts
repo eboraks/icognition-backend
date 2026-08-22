@@ -6,6 +6,24 @@
 import axios, { AxiosInstance, InternalAxiosRequestConfig, AxiosResponse, AxiosError, AxiosRequestConfig } from 'axios';
 import { getAuth } from 'firebase/auth';
 import { API_CONFIG } from '../config/api.js';
+import { beginSlowRequest, endSlowRequest, WARMUP_THRESHOLD_MS } from './backendStatus';
+
+// Fields we stash on the request config to track cold-start "warming" state.
+type WarmConfig = InternalAxiosRequestConfig & { _warmTimer?: ReturnType<typeof setTimeout>; _warmed?: boolean };
+
+// Clear a request's warm-up timer and, if it had flagged the backend as warming,
+// release that flag. Safe to call multiple times.
+function finishWarm(config?: WarmConfig): void {
+  if (!config) return;
+  if (config._warmTimer) {
+    clearTimeout(config._warmTimer);
+    config._warmTimer = undefined;
+  }
+  if (config._warmed) {
+    endSlowRequest();
+    config._warmed = false;
+  }
+}
 
 // Create Axios instance with configuration
 const httpClient: AxiosInstance = axios.create({
@@ -31,6 +49,14 @@ httpClient.interceptors.request.use(
       console.warn('Failed to get auth token:', error);
     }
 
+    // If this request stays pending past the threshold, assume the backend is
+    // cold-starting and surface the "Starting service…" banner.
+    const warmConfig = config as WarmConfig;
+    warmConfig._warmTimer = setTimeout(() => {
+      warmConfig._warmed = true;
+      beginSlowRequest();
+    }, WARMUP_THRESHOLD_MS);
+
     return config;
   },
   (error: AxiosError) => {
@@ -41,10 +67,13 @@ httpClient.interceptors.request.use(
 // Response interceptor for error handling and retry logic
 httpClient.interceptors.response.use(
   (response: AxiosResponse) => {
+    finishWarm(response.config as WarmConfig);
     return response;
   },
   async (error: AxiosError) => {
-    const config = error.config as InternalAxiosRequestConfig & { _retry?: boolean; _retryCount?: number };
+    const config = error.config as WarmConfig & { _retry?: boolean; _retryCount?: number };
+    // Clear any warm-up state for this attempt (a retry re-arms it below).
+    finishWarm(config);
 
     // Retry logic for network errors
     if (!error.response && !config._retry && (config._retryCount || 0) < API_CONFIG.MAX_RETRIES) {

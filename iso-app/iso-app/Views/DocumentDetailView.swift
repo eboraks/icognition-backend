@@ -37,6 +37,11 @@ struct DocumentDetailView: View {
     // In-app browser (Flow B: fetch full text for paywalled captures)
     @State private var showingBrowser = false
 
+    // Backend document id resolved at runtime when the article was missing it
+    // locally (bookmark exists but no backendDocumentId — e.g. synced during a
+    // cold start). Lets AI insights + chat work and self-heals the record.
+    @State private var resolvedDocumentId: String?
+
     // Tab selection
     @State private var selectedTab: DocumentTab = .keyPoints
     
@@ -214,14 +219,7 @@ struct DocumentDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 if isLoading {
-                    VStack(spacing: 16) {
-                        ProgressView()
-                            .scaleEffect(1.2)
-                        Text("Loading AI insights...")
-                            .font(.headline)
-                            .foregroundColor(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    WarmingProgressView(message: "Loading AI insights…")
                 } else {
                     // AI analysis section
                     if let markdown = aiMarkdownContent, !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -322,14 +320,7 @@ struct DocumentDetailView: View {
     private var sourceView: some View {
         Group {
             if isLoading {
-                VStack(spacing: 16) {
-                    ProgressView()
-                        .scaleEffect(1.2)
-                    Text("Loading document content...")
-                        .font(.headline)
-                        .foregroundColor(.secondary)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                WarmingProgressView(message: "Loading document content…")
             } else if !articleContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 HTMLContentView(htmlContent: articleContent)
             } else {
@@ -367,14 +358,29 @@ struct DocumentDetailView: View {
     
     // MARK: - Helper Methods
     
+    /// The article's backend document id — from Core Data, a prior resolution, or
+    /// resolved now from the backend by URL (self-healing a missing id).
+    private func effectiveDocumentId() async -> String? {
+        if let id = article.backendDocumentId, !id.isEmpty { return id }
+        if let id = resolvedDocumentId { return id }
+        guard !article.url.isEmpty else { return nil }
+        AppLogger.ui("No local document id — resolving from backend by URL...", level: .info)
+        if let resolved = await BackendSyncService.shared.resolveDocumentId(forURL: article.url) {
+            await MainActor.run { self.resolvedDocumentId = resolved }
+            return resolved
+        }
+        return nil
+    }
+
     private func startChat() async {
-        guard let documentIdString = article.backendDocumentId,
+        guard let documentIdString = await effectiveDocumentId(),
               let documentId = Int(documentIdString) else {
-            // Cannot start chat without document ID
+            // Cannot start chat without a document ID (e.g. never synced, or backend
+            // has no document for this URL yet).
             AppLogger.ui("Cannot start chat: No valid backend document ID", level: .warning)
             return
         }
-        
+
         if let session = await chatStore.getOrCreateSession(
             scopeType: .document,
             scopeId: documentId,
@@ -426,9 +432,13 @@ struct DocumentDetailView: View {
         
         isLoading = true
         errorMessage = nil
-        
+
+        // Resolve a missing backend document id (bookmark exists but id wasn't saved
+        // locally). This unblocks AI insights + chat and self-heals the record.
+        let documentId = await effectiveDocumentId()
+
         // Fetch document from backend using document ID (source of truth)
-        if let documentId = article.backendDocumentId {
+        if let documentId = documentId {
             AppLogger.ui("Fetching document from backend: \(documentId)", level: .info)
             
             if let documentData = await DocumentAPIService.shared.fetchDocument(documentId: documentId) {
@@ -509,6 +519,38 @@ struct DocumentDetailView: View {
         formatter.dateStyle = .short
         formatter.timeStyle = .short
         return formatter
+    }
+}
+
+// MARK: - Warming Progress View
+
+/// A loading spinner that, after a short delay, explains the backend may be
+/// waking up (Cloud Run + Neon scale-to-zero cold start, ~20s on first use).
+struct WarmingProgressView: View {
+    let message: String
+    var warmupDelay: Double = 4.0
+    @State private var warming = false
+
+    var body: some View {
+        VStack(spacing: 16) {
+            ProgressView()
+                .scaleEffect(1.2)
+            Text(warming ? "Starting service…" : message)
+                .font(.headline)
+                .foregroundColor(.secondary)
+            if warming {
+                Text("The server was idle and is waking up — this can take ~20s on first use.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 32)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task {
+            try? await Task.sleep(nanoseconds: UInt64(warmupDelay * 1_000_000_000))
+            withAnimation { warming = true }
+        }
     }
 }
 

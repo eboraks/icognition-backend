@@ -104,6 +104,27 @@ class BackendSyncService {
         )
     }
     
+    /// Resolve (and cache locally) the backend document id for an article that has
+    /// a bookmark on the server but is missing its `backendDocumentId` in Core Data.
+    /// This happens when the original sync response didn't include a document_id yet
+    /// (e.g. captured during a backend cold start). Self-heals such articles so AI
+    /// insights and chat work. Returns the document id if the backend has one.
+    func resolveDocumentId(forURL url: String) async -> String? {
+        guard let bookmark = await checkBookmarkExists(url: url),
+              let docId = bookmark.documentId else {
+            AppLogger.content("resolveDocumentId: no bookmark/document found for URL", level: .info)
+            return nil
+        }
+        let docIdString = String(docId)
+        await updateArticleWithBackendIds(
+            url: url,
+            bookmarkId: String(bookmark.id),
+            documentId: docIdString
+        )
+        AppLogger.content("resolveDocumentId: resolved & cached document id \(docIdString)", level: .info)
+        return docIdString
+    }
+
     /// Checks if a bookmark exists for the given URL
     private func checkBookmarkExists(url: String) async -> BookmarkData? {
         let encodedURL = url.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
