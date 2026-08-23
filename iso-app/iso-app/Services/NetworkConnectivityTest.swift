@@ -39,27 +39,21 @@ class NetworkConnectivityTest {
         }
     }
     
-    /// Test connectivity to the current backend environment
+    /// Test connectivity to the current backend environment.
+    ///
+    /// Uses the app's shared `HTTPClient` — the SAME session/config that fetches
+    /// documents — so the probe agrees with the real API path. Previously this used
+    /// `URLSession.shared` with a shorter timeout, which could fail (and show
+    /// "Offline") even while document calls succeeded. HTTPClient's 30s timeout also
+    /// tolerates Cloud Run + Neon cold starts. Any HTTP response means reachable.
     func testCurrentBackend() async -> (success: Bool, error: String?) {
-        let baseURL = BackendEnvironmentManager.shared.currentBaseURL
-        let testURL = "\(baseURL)/health"
-        // Cloud (Cloud Run + Neon, both scale-to-zero) can take ~20s to cold-start.
-        // Use a patient timeout for remote hosts so a waking backend isn't misread
-        // as "Offline"; keep it short for local/LAN so genuine downtime fails fast.
-        // (A truly offline device fails immediately regardless — no network error is
-        // returned well before any timeout.)
-        let timeout: TimeInterval = isLocalHost(baseURL) ? 8.0 : 20.0
-        AppLogger.network("Testing connectivity to current backend: \(testURL) (timeout \(Int(timeout))s)", level: .info)
-        return await testConnection(to: testURL, timeout: timeout)
-    }
-
-    /// True for localhost / private-LAN hosts (local dev backend).
-    private func isLocalHost(_ urlString: String) -> Bool {
-        let host = URL(string: urlString)?.host ?? ""
-        return host == "localhost"
-            || host.hasPrefix("127.")
-            || host.hasPrefix("10.")
-            || host.hasPrefix("192.168.")
-            || host.hasPrefix("172.")
+        do {
+            let (_, statusCode) = try await HTTPClient.shared.get(endpoint: "/health", requiresAuth: false)
+            AppLogger.network("Connectivity: /health -> HTTP \(statusCode)", level: .info)
+            return (statusCode > 0, nil)
+        } catch {
+            AppLogger.network("Connectivity: /health failed: \(error.localizedDescription)", level: .warning)
+            return (false, error.localizedDescription)
+        }
     }
 }

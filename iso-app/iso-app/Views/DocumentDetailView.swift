@@ -115,66 +115,39 @@ struct DocumentDetailView: View {
     
     // MARK: - Tabbed Interface Views
     
-    @ViewBuilder
+    // One consistent, compact header for every tab (Key Points / Chat / Source):
+    // 2-line title + a single metadata line. Same on all tabs so switching doesn't
+    // shift the layout, while staying compact enough to leave room for chat.
     private var articleHeaderView: some View {
-        if selectedTab == .chat {
-            // Compact header on Chat — reclaim vertical space for the conversation.
-            // (The full title is still visible in the navigation bar.)
+        VStack(alignment: .leading, spacing: 6) {
+            Text(article.title)
+                .font(.headline)
+                .fontWeight(.semibold)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+
             HStack(spacing: 6) {
                 Image(systemName: "newspaper")
                     .foregroundColor(.secondary)
+                    .font(.caption2)
+
+                Text(article.domain)
                     .font(.caption)
-                Text(article.title)
-                    .font(.subheadline)
-                    .fontWeight(.semibold)
-                    .lineLimit(1)
-                Spacer()
+                    .foregroundColor(.secondary)
+
+                Text("•")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+
+                Text(article.savedAt, formatter: dateFormatter)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
             }
-            .padding(.horizontal)
-            .padding(.vertical, 6)
-            .background(Color(.systemBackground))
-        } else {
-            VStack(alignment: .leading, spacing: 12) {
-                // Article title
-                Text(article.title)
-                    .font(.title2)
-                    .fontWeight(.bold)
-                    .multilineTextAlignment(.leading)
-
-                // Article metadata
-                HStack {
-                    Image(systemName: "newspaper")
-                        .foregroundColor(.secondary)
-                        .font(.caption)
-
-                    Text(article.domain)
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
-
-                    Text("•")
-                        .foregroundColor(.secondary)
-
-                    Text(article.savedAt, formatter: dateFormatter)
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
-                }
-
-                // Author info (if available)
-                if let metadata = article.metadata, let author = metadata.author {
-                    HStack {
-                        Image(systemName: "person.circle")
-                            .foregroundColor(.secondary)
-                            .font(.caption)
-
-                        Text("By \(author)")
-                            .font(.subheadline)
-                            .foregroundColor(.secondary)
-                    }
-                }
-            }
-            .padding()
-            .background(Color(.systemBackground))
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal)
+        .padding(.vertical, 8)
+        .background(Color(.systemBackground))
     }
     
     private var tabSelectorView: some View {
