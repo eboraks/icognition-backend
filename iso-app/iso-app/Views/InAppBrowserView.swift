@@ -25,6 +25,9 @@ final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate {
     @Published var isLoading = false
     @Published var pageTitle = ""
     @Published var finishedLoads = 0   // increments each didFinish (drives auto-capture)
+    @Published var isShowingContent = false   // false = shortcuts home screen, true = web page
+    @Published var searchResults: [WebSearchResult] = []   // non-empty = show search results
+    @Published var isSearching = false
 
     var pendingURL: String?            // lazy-load target (restored/opened tab)
     var onNavigated: (() -> Void)?     // notify the tabs model to persist
@@ -67,15 +70,63 @@ final class BrowserModel: NSObject, ObservableObject, WKNavigationDelegate {
         }
     }
 
+    /// Address-bar submit: load a URL, or run a web search if it's a query.
+    func submit(_ text: String) {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        if Self.looksLikeURL(t) {
+            load(t)
+        } else {
+            Task { await search(t) }
+        }
+    }
+
+    /// Heuristic: treat input as a URL only if it has no spaces and a dotted host
+    /// (or an explicit scheme / localhost). Everything else is a search query.
+    static func looksLikeURL(_ s: String) -> Bool {
+        if s.hasPrefix("http://") || s.hasPrefix("https://") { return true }
+        if s.contains(" ") { return false }
+        if s == "localhost" { return true }
+        let host = s.split(separator: "/").first.map(String.init) ?? s
+        if let tld = host.split(separator: ".").last, host.contains("."), tld.count >= 2 {
+            return true
+        }
+        return false
+    }
+
+    func search(_ query: String) async {
+        await MainActor.run {
+            self.isSearching = true
+            self.searchResults = []
+            self.isShowingContent = false
+            self.addressText = query
+        }
+        let results = await WebSearchService.shared.search(query: query)
+        await MainActor.run {
+            self.searchResults = results
+            self.isSearching = false
+        }
+    }
+
     func load(_ text: String) {
         pendingURL = nil
+        searchResults = []
+        isSearching = false
         var s = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty else { return }
         if !s.lowercased().hasPrefix("http://") && !s.lowercased().hasPrefix("https://") {
             s = "https://" + s
         }
         guard let url = URL(string: s) else { return }
+        isShowingContent = true
         webView.load(URLRequest(url: url))
+    }
+
+    /// Return to the shortcuts home screen without discarding the loaded page.
+    func goHome() {
+        isShowingContent = false
+        searchResults = []
+        isSearching = false
     }
 
     func goBack() { webView.goBack() }
@@ -321,6 +372,10 @@ private struct BrowserPane: View {
         VStack(spacing: 0) {
             // Navigation + address row (always visible above the keyboard)
             HStack(spacing: 8) {
+                Button(action: { model.goHome() }) {
+                    Image(systemName: "house")
+                }
+
                 Button(action: { model.goBack() }) {
                     Image(systemName: "chevron.left")
                 }
@@ -332,12 +387,12 @@ private struct BrowserPane: View {
                 .disabled(!model.canGoForward)
 
                 HStack(spacing: 4) {
-                    TextField("Enter a URL", text: $model.addressText)
+                    TextField("Search or enter URL", text: $model.addressText)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled(true)
-                        .keyboardType(.URL)
-                        .submitLabel(.go)
-                        .onSubmit { model.load(model.addressText) }
+                        .keyboardType(.webSearch)
+                        .submitLabel(.search)
+                        .onSubmit { model.submit(model.addressText) }
 
                     if !model.addressText.isEmpty {
                         Button(action: { model.addressText = "" }) {
@@ -362,7 +417,21 @@ private struct BrowserPane: View {
                 ProgressView().progressViewStyle(.linear)
             }
 
-            BrowserWebView(model: model)
+            // Web page → search results → shortcuts home, depending on state.
+            if model.isShowingContent {
+                BrowserWebView(model: model)
+            } else if model.isSearching {
+                VStack(spacing: 16) {
+                    ProgressView().scaleEffect(1.2)
+                    Text("Searching…").font(.headline).foregroundColor(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(.systemGroupedBackground))
+            } else if !model.searchResults.isEmpty {
+                SearchResultsView(results: model.searchResults) { model.load($0) }
+            } else {
+                BrowserHomeView(onOpen: { model.load($0) })
+            }
 
             if let status = statusMessage {
                 Text(status)
@@ -388,7 +457,7 @@ private struct BrowserPane: View {
                         Label("Save", systemImage: "square.and.arrow.down")
                     }
                 }
-                .disabled(isCapturing || model.isLoading)
+                .disabled(isCapturing || model.isLoading || !model.isShowingContent)
             }
         }
         .onAppear { model.loadPendingIfNeeded() }
@@ -425,6 +494,171 @@ private struct BrowserPane: View {
         if autoDismiss {
             try? await Task.sleep(nanoseconds: 1_200_000_000)
             dismiss()
+        }
+    }
+}
+
+// MARK: - Search Results (Tavily)
+
+private struct SearchResultsView: View {
+    let results: [WebSearchResult]
+    let onOpen: (String) -> Void
+
+    var body: some View {
+        List(results) { result in
+            Button(action: { onOpen(result.url) }) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(result.title)
+                        .font(.subheadline)
+                        .fontWeight(.semibold)
+                        .foregroundColor(.primary)
+                        .lineLimit(2)
+                    Text(result.domain)
+                        .font(.caption)
+                        .foregroundColor(.blue)
+                    Text(result.content)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .lineLimit(3)
+                }
+                .padding(.vertical, 4)
+            }
+            .buttonStyle(.plain)
+        }
+        .listStyle(.plain)
+    }
+}
+
+// MARK: - Browser Home (Chrome-style shortcuts)
+
+private struct BrowserHomeView: View {
+    @ObservedObject private var store = BrowserShortcutsStore.shared
+    let onOpen: (String) -> Void
+
+    @State private var showingAdd = false
+
+    private let columns = [GridItem(.adaptive(minimum: 88), spacing: 12)]
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Shortcuts")
+                    .font(.headline)
+                    .padding(.horizontal)
+
+                LazyVGrid(columns: columns, alignment: .leading, spacing: 20) {
+                    ForEach(store.shortcuts) { shortcut in
+                        ShortcutTile(shortcut: shortcut) { onOpen(shortcut.url) }
+                            .contextMenu {
+                                Button(role: .destructive) {
+                                    store.remove(shortcut)
+                                } label: {
+                                    Label("Remove", systemImage: "trash")
+                                }
+                            }
+                    }
+                    AddShortcutTile { showingAdd = true }
+                }
+                .padding(.horizontal)
+            }
+            .padding(.top, 24)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(.systemGroupedBackground))
+        .sheet(isPresented: $showingAdd) {
+            AddShortcutSheet()
+        }
+    }
+}
+
+private struct ShortcutTile: View {
+    let shortcut: BrowserShortcut
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            VStack(spacing: 8) {
+                ZStack {
+                    Circle()
+                        .fill(Color(.systemBackground))
+                        .frame(width: 60, height: 60)
+                        .overlay(Circle().stroke(Color(.systemGray5), lineWidth: 1))
+
+                    AsyncImage(url: shortcut.faviconURL) { image in
+                        image.resizable().scaledToFit().frame(width: 32, height: 32)
+                    } placeholder: {
+                        Text(String(shortcut.name.prefix(1)).uppercased())
+                            .font(.title3).fontWeight(.semibold)
+                            .foregroundColor(.secondary)
+                    }
+                }
+                Text(shortcut.name)
+                    .font(.caption)
+                    .lineLimit(1)
+                    .foregroundColor(.primary)
+            }
+            .frame(width: 84)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct AddShortcutTile: View {
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            VStack(spacing: 8) {
+                ZStack {
+                    Circle()
+                        .fill(Color(.systemGray6))
+                        .frame(width: 60, height: 60)
+                    Image(systemName: "plus")
+                        .font(.title2)
+                        .foregroundColor(.blue)
+                }
+                Text("Add")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+            .frame(width: 84)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct AddShortcutSheet: View {
+    @ObservedObject private var store = BrowserShortcutsStore.shared
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var name = ""
+    @State private var url = ""
+
+    var body: some View {
+        NavigationView {
+            Form {
+                Section(header: Text("Site")) {
+                    TextField("Name (optional)", text: $name)
+                    TextField("URL — e.g. wsj.com", text: $url)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled(true)
+                        .keyboardType(.URL)
+                }
+            }
+            .navigationTitle("Add Shortcut")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Add") {
+                        store.add(name: name, url: url)
+                        dismiss()
+                    }
+                    .disabled(url.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
         }
     }
 }
