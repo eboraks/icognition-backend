@@ -14,7 +14,9 @@ let base_url = import.meta.env.VITE_BASE_URL || 'http://localhost:8000'
 const initializeBaseUrl = async () => {
     try {
         const result = await chrome.storage.local.get(['backendEnvironment']);
-        const environment = result.backendEnvironment || 'development';
+        // Default to the cloud (staging) so the extension uses the same backend
+        // as the iOS app; switch to 'development' in Settings for local work.
+        const environment = result.backendEnvironment || 'staging';
 
         if (environment === 'development') {
             base_url = 'http://localhost:8000';

@@ -2,7 +2,8 @@
 const getBaseUrl = async () => {
     try {
         const result = await chrome.storage.local.get(['backendEnvironment']);
-        const environment = result.backendEnvironment || 'development';
+        // Default to the cloud (staging) so the extension matches the iOS app.
+        const environment = result.backendEnvironment || 'staging';
 
         if (environment === 'development') {
             return 'http://localhost:8000';
@@ -10,7 +11,7 @@ const getBaseUrl = async () => {
         return 'https://stg.api.icognition.ai';
     } catch (error) {
         console.log('[ERROR]', 'Error getting base URL:', error);
-        return 'http://localhost:8000'; // Default to development on error
+        return 'https://stg.api.icognition.ai'; // Default to cloud on error
     }
 };
 

@@ -395,7 +395,7 @@ const buttonHasFocus = ref(false);
 
 // Add refs for settings dialog
 const showSettings = ref(false);
-const selectedEnvironment = ref('development');
+const selectedEnvironment = ref('staging');
 const selectedFontSize = ref('large'); // Default to large (1.125rem / ~18px)
 
 // Computed property to check if current page is social media
