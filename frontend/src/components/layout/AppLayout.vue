@@ -9,7 +9,18 @@
       </div>
       
       <div class="layout-topbar-center">
-        <!-- Unified view — no tab navigation needed -->
+        <nav v-if="authStore.isAuthenticated" class="layout-tabs">
+          <router-link
+            v-for="tab in tabs"
+            :key="tab.name"
+            :to="{ name: tab.name }"
+            class="layout-tab"
+            active-class="active"
+          >
+            <i :class="tab.icon"></i>
+            <span>{{ tab.label }}</span>
+          </router-link>
+        </nav>
       </div>
       
       <div class="layout-topbar-right">
@@ -52,6 +63,11 @@ import Menu from 'primevue/menu';
 const router = useRouter();
 const authStore = useAuthStore();
 const userMenu = ref();
+
+const tabs = [
+  { name: 'library', label: 'Library', icon: 'pi pi-book' },
+  { name: 'knowledge-graph', label: 'Knowledge Graph', icon: 'pi pi-share-alt' },
+];
 
 const toggleUserMenu = (event: Event) => {
   userMenu.value.toggle(event);
@@ -144,6 +160,47 @@ const userMenuItems = computed(() => {
   display: flex;
   justify-content: center;
   align-items: center;
+}
+
+.layout-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 0.5rem;
+  height: 4rem;
+}
+
+.layout-tab {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0 1.25rem;
+  color: var(--p-primary-contrast-color);
+  opacity: 0.7;
+  text-decoration: none;
+  font-weight: 500;
+  white-space: nowrap;
+  border-bottom: 3px solid transparent;
+  transition: opacity 0.2s, background-color 0.2s, border-color 0.2s;
+}
+
+.layout-tab:hover {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.layout-tab.active {
+  opacity: 1;
+  border-bottom-color: var(--p-primary-contrast-color);
+}
+
+@media (max-width: 640px) {
+  .layout-tab span {
+    display: none;
+  }
+
+  .layout-tab {
+    padding: 0 0.85rem;
+  }
 }
 
 .layout-topbar-right {

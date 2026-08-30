@@ -44,8 +44,8 @@ export const useHubStore = defineStore('hub', () => {
       const resp = await knowledgeService.getDiscoveryGraph(params)
       const data = resp.data
 
-      graphStore.entities.push(...data.entities)
-      graphStore.relationships.push(...data.relationships)
+      graphStore.entities.push(...(data.entities || []))
+      graphStore.relationships.push(...(data.relationships || []))
       graphStore.documents.push(...(data.documents || []))
       graphStore.entityDocumentLinks.push(
         ...(data.entity_document_links || []).map(

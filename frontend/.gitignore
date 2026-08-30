@@ -16,6 +16,12 @@ coverage
 *.local
 .env
 .env.*
+# Mode files are un-ignored on purpose: they hold only the public API base URLs,
+# and every VITE_* value is inlined into the client bundle at build time anyway.
+# They must be in the repo or CI builds fall back to the localhost defaults in
+# src/config/api.ts. Real secrets never belong in a VITE_* var.
+!.env.staging
+!.env.production
 *.cache
 .vite
 .npm-cache

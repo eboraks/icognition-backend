@@ -1,6 +1,10 @@
 import axios from 'axios';
+import { API_CONFIG } from '@/config/api';
 
-const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+// Was `import.meta.env.VITE_API_URL` — a variable this project never defines
+// (everything else uses VITE_APP_API_BASE_URL), so it always fell through to
+// the localhost default and auth-status failed in every deployed build.
+const API_BASE_URL = API_CONFIG.BASE_URL;
 
 export const systemService = {
     async getAuthStatus() {

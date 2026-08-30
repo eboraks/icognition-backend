@@ -1,11 +1,36 @@
 <template>
     <div class="document-container-view">
         <div class="toolbar-section">
-            <LibraryToolbar class="w-full" @search="onToolbarSearch" @expandAll="onExpandAll" @collapseAll="onCollapseAll" @upload="onUpload" />
+            <LibraryToolbar
+                class="w-full"
+                @search="onToolbarSearch"
+                @semanticSearch="onSemanticSearch"
+                @expandAll="onExpandAll"
+                @collapseAll="onCollapseAll"
+                @upload="onUpload"
+            />
         </div>
-        <!-- Div that will display RAG answer if resp_type === RAGAnswer -->
-        <div v-if="documentStore.resp_type === 'RAGAnswer'" class="rag-answer-section">
-            <div class="rag-answer-content">{{ documentStore.answer }}</div>
+
+        <!-- Semantic search status: which query produced these rows, and a way out. -->
+        <div v-if="libraryStore.searching || libraryStore.isSemanticSearchActive || libraryStore.searchError" class="search-status-section">
+            <div v-if="libraryStore.searching" class="search-status">
+                <i class="pi pi-spin pi-spinner"></i>
+                <span>Searching your library for &ldquo;{{ search_term }}&rdquo;…</span>
+            </div>
+            <div v-else-if="libraryStore.searchError" class="search-status search-status-error">
+                <i class="pi pi-exclamation-triangle"></i>
+                <span>Search failed: {{ libraryStore.searchError }}</span>
+                <Button label="Dismiss" text size="small" @click="clearSearch" />
+            </div>
+            <div v-else class="search-status">
+                <i class="pi pi-sparkles"></i>
+                <span>
+                    {{ libraryStore.semanticResults?.length || 0 }}
+                    {{ (libraryStore.semanticResults?.length === 1) ? 'result' : 'results' }}
+                    by meaning for &ldquo;{{ libraryStore.semanticQuery }}&rdquo;
+                </span>
+                <Button label="Clear" icon="pi pi-times" text size="small" @click="clearSearch" />
+            </div>
         </div>
 
         <!-- Main Splitter: Filters | Table -->
@@ -54,22 +79,13 @@
     import user_state from '@/composables/getUser';
     import { handleFileUpload } from '@/composables/handleFileUpload';
     import { ref, onMounted } from 'vue';
-    import { useRouter  } from 'vue-router';
-    import { Route_Location } from '@/components/models/RouteLocation';
     import { useDocumentStore } from '@/stores/documents_store';
     import FileUploadDialog from '@/components/FileUploadDialog.vue';
+    import Button from 'primevue/button';
 
-    const answer_loading = ref(false);
     const search_term = ref('');
-    const currentTab = ref('0');
     let isError = false;
-    const router  = useRouter();
-    const items = ref<any[]>([]);
     let showUploadFileDialog = ref(false);
-
-    const file = ref([]);
-    const files = ref<File[]>([]);
-    const totalSize = ref(0);
 
     const docsTable = ref<any>(null);
     const onExpandAll = () => {
@@ -87,14 +103,9 @@
 
     const documentStore = useDocumentStore();
     const libraryStore = useLibraryStore();
-    const uploadUrl = ref('http://localhost:8889/create_source_upload_file/');
 
     onMounted(async () => {
         try {
-            if (router.currentRoute.value.name == Route_Location.COLLECTIONS) {
-                currentTab.value = '1';
-            }
-
             // Fetch documents and entity tree
             await documentStore.fetchDocuments(user_state.user?.uid as string);
             await libraryStore.fetchDocuments();
@@ -120,20 +131,25 @@
         }
     };
 
+    // Filters the loaded library client-side (title + summary). The old
+    // documentStore.searchDocuments() call was removed: DocumentService has no
+    // such method, so it threw on every keystroke, and its results fed
+    // documentStore.docs — which this table never reads.
     const onToolbarSearch = (q: string) => {
         search_term.value = q;
         libraryStore.setSearch(q);
-        searchHandle();
     }
-    const searchHandle = async () => {
-        answer_loading.value = true;
-        await documentStore.searchDocuments(user_state.user?.uid as string, search_term.value);
-        answer_loading.value = false;
-        console.log("Search handle, answer: ", documentStore.resp_type)
-        console.log('documents from searchHandle', documentStore.getDocuments);
-        console.log('RAG Answer: ', documentStore.answerResponse);
-    };
 
+    // Enter in the search box: embedding-backed search over the whole library,
+    // including documents whose wording never matches the query.
+    const onSemanticSearch = async (q: string) => {
+        search_term.value = q;
+        await libraryStore.runSemanticSearch(q);
+    }
+
+    const clearSearch = () => {
+        libraryStore.clearSemanticSearch();
+    }
 const onUpload = (e: any) => {
     console.log('Upload Event: ', e);
     handleFileUpload(e, user_state.user?.uid as string);
@@ -144,7 +160,9 @@ const onUpload = (e: any) => {
 .document-container-view {
     display: flex;
     flex-direction: column;
-    height: 100%;
+    /* Same viewport-minus-topbar sizing DiscoveryHub uses, so the table scrolls
+       inside the splitter instead of the page. */
+    height: calc(100vh - 4rem);
     min-height: 0;
     background: var(--p-surface-ground);
 }
@@ -156,16 +174,23 @@ const onUpload = (e: any) => {
     border-bottom: 1px solid var(--p-content-border-color);
 }
 
-.rag-answer-section {
+.search-status-section {
     flex-shrink: 0;
-    padding: 1rem;
+    padding: 0.5rem 1rem;
     background: var(--p-surface-0);
     border-bottom: 1px solid var(--p-content-border-color);
 }
 
-.rag-answer-content {
-    max-width: 66.666%;
-    padding: 1rem;
+.search-status {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.9rem;
+    color: var(--p-text-muted-color);
+}
+
+.search-status-error {
+    color: var(--p-red-500, #ef4444);
 }
 
 .main-splitter {

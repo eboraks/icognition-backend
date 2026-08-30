@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
 import { useDocumentStore } from './documents_store.js';
-import { documentService, type EntityTreeNode, type EntityTreeResponse } from '@/services/DocumentService.js';
+import { documentService, type DocumentResponse, type EntityTreeNode, type EntityTreeResponse } from '@/services/DocumentService.js';
 import type { TreeSelectionKeys } from 'primevue/tree';
 
 interface DocRow {
@@ -13,6 +13,7 @@ interface DocRow {
   sourceHost?: string;
   summary?: string;
   keyPoints?: string;
+  type?: string;
 }
 
 export const useLibraryStore = defineStore('library', () => {
@@ -23,6 +24,15 @@ export const useLibraryStore = defineStore('library', () => {
   const entityTree = ref<EntityTreeNode[]>([]);
   const entityDocumentMap = ref<Map<number, Set<number>>>(new Map());
   const selectedEntityIds = ref<Set<number>>(new Set());
+
+  // Semantic search (GET /documents/search). Null means "not in search mode" —
+  // distinct from an empty array, which means "searched, found nothing".
+  const semanticResults = ref<DocRow[] | null>(null);
+  const semanticQuery = ref('');
+  const searching = ref(false);
+  const searchError = ref<string | null>(null);
+
+  const isSemanticSearchActive = computed(() => semanticResults.value !== null);
 
   // Computed: selectedDocumentIds - union of document_ids from selected entities
   const selectedDocumentIds = computed(() => {
@@ -42,14 +52,19 @@ export const useLibraryStore = defineStore('library', () => {
 
   // Computed: filteredDocuments - applies search and entity filters
   const filteredDocuments = computed(() => {
-    let filtered = documents.value;
+    // In semantic mode the backend already decided both the rows and their
+    // order (most relevant first), so the substring filter is skipped — it would
+    // throw away results that matched on meaning rather than wording. The entity
+    // filter below still applies, so the sidebar keeps narrowing the results.
+    let filtered = semanticResults.value ?? documents.value;
 
-    // Apply search filter first
-    const q = (searchText.value || '').toLowerCase();
-    if (q) {
-      filtered = filtered.filter((d) =>
-        d.title.toLowerCase().includes(q) || (d.summary || '').toLowerCase().includes(q)
-      );
+    if (!isSemanticSearchActive.value) {
+      const q = (searchText.value || '').toLowerCase();
+      if (q) {
+        filtered = filtered.filter((d) =>
+          d.title.toLowerCase().includes(q) || (d.summary || '').toLowerCase().includes(q)
+        );
+      }
     }
 
     // Apply entity filter if any entities are selected
@@ -94,6 +109,76 @@ export const useLibraryStore = defineStore('library', () => {
 
   function setSearch(text: string) {
     searchText.value = text;
+    // Typing again abandons the previous semantic result set, so the instant
+    // substring filter takes over until the next Enter.
+    if (semanticResults.value !== null) {
+      clearSemanticSearch();
+    }
+  }
+
+  /** Backend DocumentResponse → the row shape the library table renders. */
+  function toRow(doc: DocumentResponse): DocRow {
+    let sourceHost: string | undefined;
+    try {
+      sourceHost = doc.url ? new URL(doc.url).hostname : undefined;
+    } catch {
+      sourceHost = undefined;
+    }
+
+    return {
+      id: doc.id,
+      title: doc.title || 'Untitled',
+      updatedAt: doc.updated_at ? doc.updated_at.slice(0, 10) : '',
+      url: doc.url || '',
+      sourceUrl: doc.url || '',
+      sourceHost,
+      summary: doc.ai_is_about,
+      keyPoints: doc.ai_markdown_content || '',
+      type: 'web',
+    };
+  }
+
+  /**
+   * Semantic search over the whole library. Unlike the substring filter this
+   * hits the backend, so it's driven by an explicit submit rather than on every
+   * keystroke.
+   */
+  async function runSemanticSearch(query: string) {
+    const q = query.trim();
+    if (!q) {
+      clearSemanticSearch();
+      return;
+    }
+
+    searching.value = true;
+    searchError.value = null;
+    try {
+      // The backend defaults to similarity_threshold=0.6, which is tuned for
+      // chat retrieval (long questions). A search box gets short queries — a
+      // 2-word phrase embeds far from a long document chunk — so a recall-
+      // oriented floor is used here instead. Results stay ranked best-first, so
+      // a looser floor adds tail results rather than reordering good ones.
+      const response = await documentService.searchDocuments({
+        query: q,
+        limit: 30,
+        similarity_threshold: 0.35,
+      });
+      semanticResults.value = (response.documents || []).map(toRow);
+      semanticQuery.value = q;
+    } catch (error: any) {
+      console.error('Semantic search failed:', error);
+      searchError.value = error?.message || 'Search failed';
+      semanticResults.value = null;
+      semanticQuery.value = '';
+    } finally {
+      searching.value = false;
+    }
+  }
+
+  function clearSemanticSearch() {
+    semanticResults.value = null;
+    semanticQuery.value = '';
+    searchError.value = null;
   }
 
   async function fetchEntityTree() {
@@ -157,12 +242,19 @@ export const useLibraryStore = defineStore('library', () => {
     entityTree,
     entityDocumentMap,
     selectedEntityIds,
+    semanticResults,
+    semanticQuery,
+    searching,
+    searchError,
     // Computed
     selectedDocumentIds,
     filteredDocuments,
+    isSemanticSearchActive,
     // Actions
     fetchDocuments,
     setSearch,
+    runSemanticSearch,
+    clearSemanticSearch,
     fetchEntityTree,
     buildEntityDocumentMap,
     updateSelectedEntities,

@@ -46,23 +46,29 @@ const routes: Array<RouteRecordRaw> = [
   {
     path: '/library',
     name: 'library',
+    component: () => import("../views/DocumentContainer.vue")
+  },
+  {
+    path: '/knowledge-graph',
+    name: 'knowledge-graph',
     component: () => import("../views/DiscoveryHub.vue")
   },
-  // Legacy routes redirect to unified hub
+  // Legacy routes. Anything that depends on the graph's canvas or chat panel
+  // goes to the graph tab; document-centric links go to the library tab.
   {
     path: '/chats/:id?',
     redirect: (to) => ({
-      name: 'library',
+      name: 'knowledge-graph',
       query: to.params.id ? { chat: to.params.id as string } : {},
     }),
   },
   {
     path: '/learning-qa',
-    redirect: { name: 'library' }
+    redirect: { name: 'knowledge-graph' }
   },
   {
     path: '/knowledge-explorer',
-    redirect: { name: 'library' }
+    redirect: { name: 'knowledge-graph' }
   },
   {
     path: '/docxray/:id',
@@ -98,7 +104,7 @@ router.beforeEach(async (to, from, next) => {
   console.log('Global router guard - going to:', to.name, 'authenticated:', authStore.isAuthenticated);
 
   // Handle automatic redirects based on auth state
-  const protectedRoutes = ['library', 'search', 'collections', 'document', 'analyze', 'profile'];
+  const protectedRoutes = ['library', 'knowledge-graph', 'search', 'collections', 'document', 'analyze', 'profile'];
   const guestRoutes = ['home'];
 
   if (authStore.isAuthenticated && guestRoutes.includes(to.name as string) && !authStore.isAuthDisabled) {

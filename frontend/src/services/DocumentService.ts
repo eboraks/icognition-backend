@@ -152,6 +152,28 @@ class DocumentService {
   }
 
   /**
+   * Semantic search across the user's library.
+   *
+   * Backed by GET /documents/search, which embeds the query and ranks documents
+   * by vector similarity — so it matches on meaning, not substrings. Returns the
+   * same shape as getDocuments(), ordered most-relevant first.
+   */
+  async searchDocuments(params: {
+    query: string;
+    limit?: number;
+    similarity_threshold?: number;
+  }): Promise<DocumentListResponse> {
+    const queryParams = new URLSearchParams({ query: params.query });
+
+    if (params.limit !== undefined) queryParams.append('limit', params.limit.toString());
+    if (params.similarity_threshold !== undefined) {
+      queryParams.append('similarity_threshold', params.similarity_threshold.toString());
+    }
+
+    return api.get<DocumentListResponse>(`/documents/search?${queryParams.toString()}`);
+  }
+
+  /**
    * Get a specific document by ID
    */
   async getDocument(documentId: number): Promise<DocumentResponse> {

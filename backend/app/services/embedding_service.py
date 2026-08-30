@@ -665,12 +665,77 @@ class EmbeddingService:
                 results.append(result_item)
             
             logger.info(f"Found {len(results)} embedding matches ({len(seen_documents)} unique documents, {len(seen_entities)} unique entities)")
+
+            # A bare "0 matches" can't distinguish "this user has no embeddings"
+            # from "everything scored under the threshold". Re-run the same
+            # ranking without the threshold and report what was actually there,
+            # so the logs answer that question directly. Only runs on a miss.
+            if not results:
+                await self._log_threshold_miss(
+                    session=session,
+                    params=params,
+                    source_types_clause=source_types_clause,
+                    user_clause=" AND e.user_id = :user_id" if 'user_id' in params else "",
+                    threshold=similarity_threshold,
+                    query_text=query_text,
+                )
+
             return results
             
         except Exception as e:
             logger.error(f"Error searching embeddings: {str(e)}")
             return []
     
+    async def _log_threshold_miss(
+        self,
+        session: AsyncSession,
+        params: Dict[str, Any],
+        source_types_clause: str,
+        user_clause: str,
+        threshold: float,
+        query_text: str,
+    ) -> None:
+        """
+        Diagnose an empty search: how many candidate embeddings exist for this
+        user/source type at all, and how close the best ones came. Best-effort —
+        never let diagnostics break a search.
+        """
+        try:
+            diag_params = {k: v for k, v in params.items() if k != 'threshold' and k != 'limit'}
+
+            count_stmt = text(f"""
+                SELECT count(*) AS candidates
+                FROM embedding e
+                WHERE {source_types_clause} AND e.vector IS NOT NULL{user_clause}
+            """)
+            candidates = (await session.execute(count_stmt, diag_params)).scalar() or 0
+
+            if candidates == 0:
+                logger.warning(
+                    f"Search miss for '{query_text}': 0 candidate embeddings exist "
+                    f"for this user/source type — nothing has been embedded yet."
+                )
+                return
+
+            top_stmt = text(f"""
+                SELECT e.source_id, e.field,
+                       1 - (e.vector <=> CAST(:query_vector AS vector)) AS similarity_score
+                FROM embedding e
+                WHERE {source_types_clause} AND e.vector IS NOT NULL{user_clause}
+                ORDER BY e.vector <=> CAST(:query_vector AS vector)
+                LIMIT 3
+            """)
+            top = (await session.execute(top_stmt, diag_params)).fetchall()
+            best = ", ".join(
+                f"doc={r.source_id}/{r.field}:{float(r.similarity_score):.3f}" for r in top
+            )
+            logger.warning(
+                f"Search miss for '{query_text}': {candidates} candidate embeddings exist "
+                f"but none reached threshold {threshold}. Closest — {best}"
+            )
+        except Exception as e:
+            logger.warning(f"Search-miss diagnostics failed: {e}")
+
     def _calculate_cosine_similarity(self, vec1: List[float], vec2: List[float]) -> float:
         """Calculate cosine similarity between two vectors"""
         try:
