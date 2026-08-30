@@ -26,6 +26,7 @@ struct LibraryView: View {
     @State private var showingEntityTreeFilter = false
     @State private var selectedArticle: ArticleData?
     @State private var showingDebugFiles = false
+    @State private var showingChats = false
     @State private var entityTree: EntityTreeResponse?
     @State private var selectedEntityIds: Set<Int> = []
 
@@ -46,6 +47,13 @@ struct LibraryView: View {
                         .font(.title2)
                         .fontWeight(.bold)
                     Spacer()
+
+                    // Library-wide chat + past conversations (previously the Q&A tab).
+                    Button(action: { showingChats = true }) {
+                        Image(systemName: "bubble.left.and.bubble.right")
+                            .foregroundColor(.blue)
+                    }
+                    .accessibilityLabel("Chats")
                 }
                 .padding(.horizontal)
                 .padding(.top, 4)
@@ -114,6 +122,9 @@ struct LibraryView: View {
                 }
             }
             .navigationBarHidden(true) // Hide default navigation bar
+            .sheet(isPresented: $showingChats) {
+                ChatSessionListView(isModal: true)
+            }
             .sheet(isPresented: $showingEntityTreeFilter) {
                 NavigationStack {
                     EntityTreeFilterView(

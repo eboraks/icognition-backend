@@ -886,6 +886,15 @@ async def create_bookmark(
         )
         existing_bookmark = existing_bookmark.scalar_one_or_none()
         
+        # An explicit user action (the iOS browser's AI button) asks for a fresh
+        # analysis even when the captured HTML is byte-identical to what we
+        # already stored — otherwise the client would just be handed the old
+        # summary back.
+        force_reprocess = bool(
+            isinstance(bookmark_data.metadata, dict)
+            and bookmark_data.metadata.get("force_reprocess")
+        )
+
         # If both bookmark and document exist, check if update is needed
         if existing_bookmark and existing_document:
             # Prepare content for comparison.
@@ -921,7 +930,7 @@ async def create_bookmark(
                 logger.info(f"description changed for bookmark {existing_bookmark.id}")
             
             # If nothing changed, return "bookmark exists"
-            if not raw_html_changed and not description_changed:
+            if not raw_html_changed and not description_changed and not force_reprocess:
                 logger.info(f"Bookmark and document exist with same content for URL: {bookmark_data.url}, returning existing bookmark")
                 
                 # Refresh to ensure all attributes are loaded
@@ -989,7 +998,11 @@ async def create_bookmark(
                 if bookmark_data.content and bookmark_data.content.strip():
                     existing_document.content = sanitize_content_for_db(bookmark_data.content)
                 existing_document.updated_at = datetime.now()
-                # Reset AI processing if content changed
+
+            # Clear the old analysis when the content changed or the caller
+            # asked for a rerun, so clients don't render a stale summary while
+            # the new one is being generated.
+            if raw_html_changed or force_reprocess:
                 if existing_document.ai_is_about or existing_document.ai_markdown_content:
                     existing_document.ai_is_about = None
                     existing_document.ai_markdown_content = ""
@@ -998,8 +1011,9 @@ async def create_bookmark(
             await session.refresh(existing_bookmark)
             await session.refresh(existing_document)
             
-            # Trigger background processing if content was updated
-            if raw_html_changed:
+            # Trigger background processing if content was updated, or if the
+            # caller explicitly asked for a re-analysis.
+            if raw_html_changed or force_reprocess:
                 # Extract image URLs from bookmark metadata for X posts
                 bm_image_urls = None
                 if bookmark_data.metadata and isinstance(bookmark_data.metadata, dict):

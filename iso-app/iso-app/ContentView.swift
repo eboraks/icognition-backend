@@ -45,14 +45,6 @@ struct ContentView: View {
                     }
                     .tag(4)
 
-                // Q&A Tab
-                ChatSessionListView()
-                    .tabItem {
-                        Image(systemName: "message")
-                        Text("Q&A")
-                    }
-                    .tag(1)
-                
                 // Explorer Tab (Placeholder for now, reuse HomeView logic or create new)
                 NavigationView {
                     Text("Explorer Coming Soon")

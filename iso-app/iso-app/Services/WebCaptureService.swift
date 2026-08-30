@@ -28,7 +28,12 @@ final class WebCaptureService {
     /// Capture a page: save locally (source of truth), then sync the full HTML to
     /// the backend if reachable. Re-capturing an existing URL updates it — the
     /// backend detects the changed raw_html and re-runs AI processing.
-    func capture(url: String, title: String, html: String) async -> Outcome {
+    ///
+    /// `forceReprocess` marks this as a deliberate "analyze this page" action:
+    /// the backend re-runs the analysis even when the captured HTML is
+    /// byte-identical to what it already has, instead of handing back the old
+    /// summary. The locally cached summary is dropped to match.
+    func capture(url: String, title: String, html: String, forceReprocess: Bool = false) async -> Outcome {
         let trimmedURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedURL.isEmpty, !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return .failed("No page content to capture")
@@ -56,8 +61,14 @@ final class WebCaptureService {
             return .savedOffline
         }
 
-        guard let bookmark = await postBookmark(url: trimmedURL, title: cleanTitle, html: html, domain: domain) else {
+        guard let bookmark = await postBookmark(url: trimmedURL, title: cleanTitle, html: html, domain: domain, forceReprocess: forceReprocess) else {
             return .savedOffline  // saved locally; can be synced later
+        }
+
+        // A fresh analysis is on its way — don't let the old one be served from
+        // the local cache in the meantime.
+        if forceReprocess, let docId = bookmark.documentId {
+            AIContentCacheService.shared.clearCache(documentId: String(docId))
         }
 
         // 3. Persist backend IDs locally so the article is marked Synced.
@@ -80,7 +91,7 @@ final class WebCaptureService {
 
     /// POST /bookmarks/ with the full HTML. The backend creates a new bookmark or,
     /// for an existing URL, updates raw_html + reprocesses (see bookmarks.py).
-    private func postBookmark(url: String, title: String, html: String, domain: String) async -> BookmarkData? {
+    private func postBookmark(url: String, title: String, html: String, domain: String, forceReprocess: Bool) async -> BookmarkData? {
         let payload: [String: Any] = [
             "url": url,
             "title": title,
@@ -91,7 +102,8 @@ final class WebCaptureService {
                 "source": "ios_in_app_browser",
                 "timestamp": Date().timeIntervalSince1970,
                 "hasLocalHTML": true,
-                "contentStatus": "full"
+                "contentStatus": "full",
+                "force_reprocess": forceReprocess
             ]
         ]
 

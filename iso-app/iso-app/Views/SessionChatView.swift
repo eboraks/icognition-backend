@@ -11,6 +11,10 @@ import ExyteChat
 struct SessionChatView: View {
     let session: ICChatSession
     @ObservedObject var store: ChatStore
+    /// The contextual "you recently bookmarked …" library overview. Off when the
+    /// surface already shows what the conversation is about (the browser's AI
+    /// panel, which leads with this document's own analysis).
+    var showsWelcomeMessage: Bool = true
     @Environment(\.presentationMode) var presentationMode
     
     @State private var displayMessages: [Message] = []
@@ -43,7 +47,7 @@ struct SessionChatView: View {
             }
             
             // Fetch welcome message only after loading messages and if still empty
-            if store.messages.isEmpty {
+            if showsWelcomeMessage && store.messages.isEmpty {
                 await store.fetchWelcomeMessage(for: session)
             }
         }

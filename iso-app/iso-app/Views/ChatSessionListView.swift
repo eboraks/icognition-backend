@@ -8,6 +8,10 @@
 import SwiftUI
 
 struct ChatSessionListView: View {
+    /// Presented as a sheet (from the Library) rather than as a tab — shows Done.
+    var isModal: Bool = false
+
+    @Environment(\.dismiss) private var dismiss
     @StateObject private var store = ChatStore()
     @State private var selectedSession: ICChatSession?
     @State private var isCreatingChat = false
@@ -43,6 +47,11 @@ struct ChatSessionListView: View {
                     }
                     .disabled(isCreatingChat)
                     .padding(.trailing)
+
+                    if isModal {
+                        Button("Done") { dismiss() }
+                            .padding(.trailing)
+                    }
                 }
                 .padding(.vertical, 8)
                 

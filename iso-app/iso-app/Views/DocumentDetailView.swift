@@ -2,11 +2,10 @@
 //  DocumentDetailView.swift
 //  iso-app
 //
-//  Detailed view for a single document with tabs for key points, chat, and source
+//  Detailed view for a single document with tabs for key points and chat
 //
 
 import SwiftUI
-import WebKit
 import os.log
 
 // MARK: - Document Tab Enum
@@ -14,7 +13,6 @@ import os.log
 enum DocumentTab: String, CaseIterable {
     case keyPoints = "Key Points"
     case chat = "Chat"
-    case source = "Source"
 }
 
 // MARK: - Document Detail View
@@ -23,7 +21,6 @@ struct DocumentDetailView: View {
     let article: ArticleData
     @Environment(\.presentationMode) var presentationMode
     @State private var isLoading = true
-    @State private var articleContent: String = ""
     @State private var errorMessage: String?
     @State private var showingError = false
     
@@ -34,7 +31,7 @@ struct DocumentDetailView: View {
     // AI content from backend
     @State private var aiMarkdownContent: String?
 
-    // In-app browser (Flow B: fetch full text for paywalled captures)
+    // In-app browser — read the original page (logged-in, paywall included).
     @State private var showingBrowser = false
 
     // Backend document id resolved at runtime when the article was missing it
@@ -61,8 +58,9 @@ struct DocumentDetailView: View {
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     HStack {
-                        // Fetch full text — opens the in-app browser (logged-in) to
-                        // re-capture the full article, bypassing server-side paywalls.
+                        // Read the original — opens the in-app browser (logged-in)
+                        // on this page. Analyzing it again is the browser's AI
+                        // button, so simply reading the source costs nothing.
                         Button(action: {
                             showingBrowser = true
                         }) {
@@ -85,10 +83,10 @@ struct DocumentDetailView: View {
                 }
             }
             .sheet(isPresented: $showingBrowser, onDismiss: {
-                // Re-capture may have updated the backend content — reload it.
+                // The user may have re-analyzed the page in there — reload.
                 Task { await loadArticleContent() }
             }) {
-                InAppBrowserView(captureURL: article.url)
+                InAppBrowserView(openURL: article.url) { showingBrowser = false }
             }
             .onAppear {
                 Task {
@@ -115,9 +113,9 @@ struct DocumentDetailView: View {
     
     // MARK: - Tabbed Interface Views
     
-    // One consistent, compact header for every tab (Key Points / Chat / Source):
-    // 2-line title + a single metadata line. Same on all tabs so switching doesn't
-    // shift the layout, while staying compact enough to leave room for chat.
+    // One consistent, compact header for both tabs (Key Points / Chat): 2-line
+    // title + a single metadata line. Same on both so switching doesn't shift
+    // the layout, while staying compact enough to leave room for chat.
     private var articleHeaderView: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(article.title)
@@ -181,8 +179,6 @@ struct DocumentDetailView: View {
                 keyPointsView
             case .chat:
                 chatView
-            case .source:
-                sourceView
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -205,12 +201,10 @@ struct DocumentDetailView: View {
                                     .foregroundColor(.blue)
                             }
 
-                            Text(LocalizedStringKey(markdown))
-                                .font(.body)
-                                .multilineTextAlignment(.leading)
+                            MarkdownText(markdown: markdown)
                                 .padding()
-                                .background(Color.blue.opacity(0.1))
-                                .cornerRadius(12)
+                                .background(Color(.systemGray6))
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
                     }
 
@@ -290,45 +284,6 @@ struct DocumentDetailView: View {
         }
     }
     
-    private var sourceView: some View {
-        Group {
-            if isLoading {
-                WarmingProgressView(message: "Loading document content…")
-            } else if !articleContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                HTMLContentView(htmlContent: articleContent)
-            } else {
-                VStack(spacing: 16) {
-                    Image(systemName: "doc.text")
-                        .font(.system(size: 48))
-                        .foregroundColor(.secondary)
-                    
-                    Text("Content Not Available")
-                        .font(.headline)
-                        .foregroundColor(.secondary)
-                    
-                    Text("This document doesn't have content available. It may be paywalled, still processing, or unavailable.")
-                        .font(.body)
-                        .foregroundColor(.secondary)
-                        .multilineTextAlignment(.center)
-
-                    Button(action: { showingBrowser = true }) {
-                        Label("Read & capture full text", systemImage: "doc.text.magnifyingglass")
-                            .fontWeight(.semibold)
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 20)
-                            .padding(.vertical, 12)
-                            .background(Color.blue)
-                            .cornerRadius(24)
-                    }
-                    .padding(.top, 4)
-                }
-                .padding()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-        }
-    }
-    
-    
     // MARK: - Helper Methods
     
     /// The article's backend document id — from Core Data, a prior resolution, or
@@ -373,17 +328,8 @@ struct DocumentDetailView: View {
             AppLogger.ui("Refreshing document content for document: \(documentId)", level: .info)
             
             if let documentData = await DocumentAPIService.shared.fetchDocument(documentId: documentId) {
-                // Update AI content
                 await updateArticleWithAIContent(markdownContent: documentData.aiMarkdownContent)
-
-                // Update content
-                if let content = documentData.content, !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    await MainActor.run {
-                        self.articleContent = content
-                    }
-                }
-                
-                AppLogger.ui("Successfully refreshed document content", level: .info)
+                AppLogger.ui("Successfully refreshed AI insights", level: .info)
             } else {
                 AppLogger.ui("Failed to fetch fresh document data", level: .error)
                 errorMessage = "Failed to refresh document content. Please try again."
@@ -398,11 +344,12 @@ struct DocumentDetailView: View {
         isLoading = false
     }
     
+    /// Loads this document's AI insights. The page's own HTML is no longer
+    /// read here — the Source tab is gone, and holding a ~1 MB raw-HTML string
+    /// per open bought nothing.
     private func loadArticleContent() async {
-        AppLogger.ui("Starting to load document content...", level: .info)
-        AppLogger.ui("Document has backendDocumentId: \(article.backendDocumentId ?? "nil")", level: .info)
-        AppLogger.ui("Document has backendBookmarkId: \(article.backendBookmarkId ?? "nil")", level: .info)
-        
+        AppLogger.ui("Loading AI insights (documentId: \(article.backendDocumentId ?? "nil"))", level: .info)
+
         isLoading = true
         errorMessage = nil
 
@@ -410,73 +357,19 @@ struct DocumentDetailView: View {
         // locally). This unblocks AI insights + chat and self-heals the record.
         let documentId = await effectiveDocumentId()
 
-        // Fetch document from backend using document ID (source of truth)
-        if let documentId = documentId {
-            AppLogger.ui("Fetching document from backend: \(documentId)", level: .info)
-            
-            if let documentData = await DocumentAPIService.shared.fetchDocument(documentId: documentId) {
-                AppLogger.ui("Successfully fetched document from backend", level: .info)
-                
-                // Update AI content from backend
-                await updateArticleWithAIContent(markdownContent: documentData.aiMarkdownContent)
-                
-                // Use content from backend document (source of truth)
-                if let backendContent = documentData.content, !backendContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    AppLogger.ui("Using backend document content (\(backendContent.count) characters)", level: .info)
-                    
-                    await MainActor.run {
-                        self.articleContent = backendContent
-                        self.isLoading = false
-                    }
-                } else {
-                    AppLogger.ui("Backend document has no content", level: .warning)
-                    await MainActor.run {
-                        self.articleContent = ""
-                        self.isLoading = false
-                    }
-                }
-            } else {
-                AppLogger.ui("Failed to fetch document from backend — falling back to local HTML", level: .warning)
-
-                // Offline fallback: locally cached raw HTML, then stored article content.
-                let fallback = localCachedHTML() ?? article.content ?? ""
-                await MainActor.run {
-                    self.articleContent = fallback
-                    self.isLoading = false
-                }
-            }
+        if let documentId,
+           let documentData = await DocumentAPIService.shared.fetchDocument(documentId: documentId) {
+            await updateArticleWithAIContent(markdownContent: documentData.aiMarkdownContent)
         } else {
-            AppLogger.ui("No backend document ID — offline/unsynced, using local content", level: .info)
-
-            // Fallback: Use AI content from article if available
-            if let markdown = article.aiMarkdownContent, !markdown.isEmpty {
-                AppLogger.ui("Using AI content from article data", level: .info)
-                await updateArticleWithAIContent(markdownContent: markdown)
-            }
-
-            // Offline / unsynced: render locally cached HTML, then stored content.
-            let fallback = localCachedHTML() ?? article.content ?? ""
-            await MainActor.run {
-                self.articleContent = fallback
-                self.isLoading = false
-            }
+            // Offline, unsynced, or the fetch failed — fall back to whatever
+            // insights were stored locally.
+            AppLogger.ui("Using locally stored AI insights", level: .info)
+            await updateArticleWithAIContent(markdownContent: article.aiMarkdownContent)
         }
+
+        await MainActor.run { self.isLoading = false }
     }
 
-    /// Read the locally cached raw HTML from the App Group container so the
-    /// Source tab works offline (before the article is synced to the backend).
-    private func localCachedHTML() -> String? {
-        guard article.hasLocalHTML,
-              let path = article.htmlFilePath,
-              let url = SharedDataManager.shared.getHTMLFileURL(relativePath: path),
-              let html = try? String(contentsOf: url, encoding: .utf8),
-              !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return nil
-        }
-        AppLogger.ui("Loaded locally cached HTML (\(html.count) chars) for offline view", level: .info)
-        return html
-    }
-    
     /// Updates the article with AI content
     private func updateArticleWithAIContent(markdownContent: String?) async {
         AppLogger.ui("Updating article with AI content...", level: .info)
@@ -523,82 +416,6 @@ struct WarmingProgressView: View {
         .task {
             try? await Task.sleep(nanoseconds: UInt64(warmupDelay * 1_000_000_000))
             withAnimation { warming = true }
-        }
-    }
-}
-
-// MARK: - HTML Content View
-
-struct HTMLContentView: UIViewRepresentable {
-    let htmlContent: String
-    
-    func makeUIView(context: Context) -> WKWebView {
-        let webView = WKWebView()
-        webView.navigationDelegate = context.coordinator
-        return webView
-    }
-    
-    func updateUIView(_ webView: WKWebView, context: Context) {
-        // Load HTML content
-        let htmlString = """
-        <!DOCTYPE html>
-        <html>
-        <head>
-            <meta name="viewport" content="width=device-width, initial-scale=1.0">
-            <style>
-                body {
-                    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
-                    font-size: 16px;
-                    line-height: 1.6;
-                    color: #333;
-                    padding: 16px;
-                    max-width: 100%;
-                    word-wrap: break-word;
-                }
-                img {
-                    max-width: 100%;
-                    height: auto;
-                }
-                a {
-                    color: #007AFF;
-                    text-decoration: none;
-                }
-                pre {
-                    background-color: #f5f5f5;
-                    padding: 12px;
-                    border-radius: 4px;
-                    overflow-x: auto;
-                }
-                code {
-                    background-color: #f5f5f5;
-                    padding: 2px 4px;
-                    border-radius: 2px;
-                }
-            </style>
-        </head>
-        <body>
-        \(htmlContent)
-        </body>
-        </html>
-        """
-        webView.loadHTMLString(htmlString, baseURL: nil)
-    }
-    
-    func makeCoordinator() -> Coordinator {
-        Coordinator()
-    }
-    
-    class Coordinator: NSObject, WKNavigationDelegate {
-        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-            // Allow navigation within the same page, but open external links in Safari
-            if navigationAction.navigationType == .linkActivated {
-                if let url = navigationAction.request.url {
-                    UIApplication.shared.open(url)
-                    decisionHandler(.cancel)
-                    return
-                }
-            }
-            decisionHandler(.allow)
         }
     }
 }
