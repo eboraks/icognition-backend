@@ -11,8 +11,18 @@
             />
         </div>
 
-        <!-- Semantic search status: which query produced these rows, and a way out. -->
-        <div v-if="libraryStore.searching || libraryStore.isSemanticSearchActive || libraryStore.searchError" class="search-status-section">
+        <!-- Which of the two searches produced these rows. Typing filters by text;
+             Enter searches by meaning — without this the two are indistinguishable. -->
+        <div v-if="isTextFiltering" class="search-status-section">
+            <div class="search-status">
+                <i class="pi pi-filter"></i>
+                <span>
+                    Matching text: {{ libraryStore.filteredDocuments.length }} of
+                    {{ libraryStore.documents.length }} — press Enter to search by meaning
+                </span>
+            </div>
+        </div>
+        <div v-else-if="libraryStore.searching || libraryStore.isSemanticSearchActive || libraryStore.searchError" class="search-status-section">
             <div v-if="libraryStore.searching" class="search-status">
                 <i class="pi pi-spin pi-spinner"></i>
                 <span>Searching your library for &ldquo;{{ search_term }}&rdquo;…</span>
@@ -78,7 +88,7 @@
 
     import user_state from '@/composables/getUser';
     import { handleFileUpload } from '@/composables/handleFileUpload';
-    import { ref, onMounted } from 'vue';
+    import { ref, computed, onMounted } from 'vue';
     import { useDocumentStore } from '@/stores/documents_store';
     import FileUploadDialog from '@/components/FileUploadDialog.vue';
     import Button from 'primevue/button';
@@ -150,6 +160,14 @@
     const clearSearch = () => {
         libraryStore.clearSemanticSearch();
     }
+
+    // True while the instant substring filter is narrowing the table, i.e. the
+    // user has typed but not yet pressed Enter.
+    const isTextFiltering = computed(() =>
+        !libraryStore.isSemanticSearchActive
+        && !libraryStore.searching
+        && (libraryStore.searchText || '').trim().length > 0
+    );
 const onUpload = (e: any) => {
     console.log('Upload Event: ', e);
     handleFileUpload(e, user_state.user?.uid as string);

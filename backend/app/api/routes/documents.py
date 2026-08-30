@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, status, Query, Background
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_
 
+from app.core.config import settings
 from app.core.user_context import get_active_user_context, UserContext
 from app.db.database import get_session
 from app.services.document_service import DocumentService
@@ -203,7 +204,11 @@ async def get_all_documents(
 async def search_documents(
     query: str = Query(..., description="Search query text"),
     limit: int = Query(20, ge=1, le=100, description="Maximum number of results"),
-    similarity_threshold: float = Query(0.6, ge=0.0, le=1.0, description="Minimum similarity score (0.0-1.0)"),
+    similarity_threshold: float = Query(
+        settings.SEARCH_SIMILARITY_THRESHOLD,
+        ge=0.0, le=1.0,
+        description="Minimum similarity score (0.0-1.0). Defaults to SEARCH_SIMILARITY_THRESHOLD.",
+    ),
     user_context: UserContext = Depends(get_active_user_context),
     session: AsyncSession = Depends(get_session)
 ):
@@ -216,7 +221,8 @@ async def search_documents(
     **Query Parameters:**
     - `query` (required): The search text to find related documents
     - `limit` (optional, default=20): Maximum number of results to return (1-100)
-    - `similarity_threshold` (optional, default=0.6): Minimum similarity score (0.0-1.0)
+    - `similarity_threshold` (optional): Minimum similarity score (0.0-1.0).
+      Defaults to the SEARCH_SIMILARITY_THRESHOLD setting.
     
     **Response:**
     Returns a DocumentListResponse with documents ranked by semantic similarity to the query.

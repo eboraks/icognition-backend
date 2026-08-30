@@ -153,16 +153,10 @@ export const useLibraryStore = defineStore('library', () => {
     searching.value = true;
     searchError.value = null;
     try {
-      // The backend defaults to similarity_threshold=0.6, which is tuned for
-      // chat retrieval (long questions). A search box gets short queries — a
-      // 2-word phrase embeds far from a long document chunk — so a recall-
-      // oriented floor is used here instead. Results stay ranked best-first, so
-      // a looser floor adds tail results rather than reordering good ones.
-      const response = await documentService.searchDocuments({
-        query: q,
-        limit: 30,
-        similarity_threshold: 0.35,
-      });
+      // No similarity_threshold here on purpose — how similar counts as a match
+      // is a retrieval concern, tuned server-side via SEARCH_SIMILARITY_THRESHOLD.
+      // `limit` stays: that's how many rows this view wants to show.
+      const response = await documentService.searchDocuments({ query: q, limit: 30 });
       semanticResults.value = (response.documents || []).map(toRow);
       semanticQuery.value = q;
     } catch (error: any) {

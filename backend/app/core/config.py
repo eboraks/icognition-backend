@@ -97,6 +97,12 @@ class Settings(BaseSettings):
     
     # Entity and Clustering Configuration
     ENTITY_SIMILARITY_FRESHOLD: float = float(os.getenv("ENTITY_SIMILARITY_FRESHOLD", "0.6"))
+    # Minimum cosine similarity for a document to be returned by library search
+    # (GET /documents/search). Deliberately below the ~0.5 noise floor that short
+    # queries produce, so search behaves as a ranked list rather than a filter —
+    # results come back ordered best-first regardless. Chat retrieval keeps its
+    # own, stricter default (see get_relevant_documents_for_chat).
+    SEARCH_SIMILARITY_THRESHOLD: float = float(os.getenv("SEARCH_SIMILARITY_THRESHOLD", "0.35"))
     CLUSTERS_SIMILARITY_THRESHOLD: float = float(os.getenv("CLUSTERS_SIMILARITY_THRESHOLD", "0.6"))
     CLUSTERS_MIN_SIZE: int = int(os.getenv("CLUSTERS_MIN_SIZE", "4"))
     
