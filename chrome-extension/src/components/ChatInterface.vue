@@ -97,6 +97,50 @@
           :disabled="!inputMessage || !inputMessage.trim() || loading"
         />
       </div>
+      <div class="model-controls-row" v-if="availableModels.length > 0">
+        <label class="model-select-pill" title="Select AI model">
+          <span class="sr-only">AI Model</span>
+          <select
+            class="chat-inline-select"
+            name="chat-model"
+            aria-label="AI Model"
+            :value="selectedModel"
+            :disabled="loading"
+            @change="onModelChange($event.target.value)"
+          >
+            <option
+              v-for="m in availableModels"
+              :key="m.id"
+              :value="m.id"
+            >
+              {{ m.short_label || m.label }}
+            </option>
+          </select>
+        </label>
+        <label
+          v-if="availableThinkingLevels.length > 0"
+          class="model-select-pill"
+          title="Select thinking depth"
+        >
+          <span class="sr-only">Thinking Level</span>
+          <select
+            class="chat-inline-select"
+            name="thinking-level"
+            aria-label="Thinking Level"
+            :value="selectedThinkingLevel"
+            :disabled="loading"
+            @change="onThinkingLevelChange($event.target.value)"
+          >
+            <option
+              v-for="lvl in availableThinkingLevels"
+              :key="lvl"
+              :value="lvl"
+            >
+              {{ formatThinkingLabel(lvl) }}
+            </option>
+          </select>
+        </label>
+      </div>
     </div>
     <!-- Citation popover for inline source chips -->
     <div
@@ -159,6 +203,106 @@ const inputMessage = ref('');
 const messagesContainer = ref(null);
 const loading = ref(false);
 const copiedLabel = ref(null);
+
+// YAML-driven model & thinking-level selection (hydrated from GET /api/v1/chat/config)
+const FALLBACK_MODELS = [
+  {
+    id: 'hydrogen',
+    label: 'Gemini 4 Hydrogen',
+    short_label: 'Hydrogen',
+    default_thinking_level: 'medium',
+    thinking_levels: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+  },
+  {
+    id: 'neon',
+    label: 'Gemini 4 Neon',
+    short_label: 'Neon',
+    default_thinking_level: 'high',
+    thinking_levels: ['low', 'medium', 'high', 'xhigh'],
+  },
+];
+
+const availableModels = ref([...FALLBACK_MODELS]);
+const selectedModel = ref('hydrogen');
+const selectedThinkingLevel = ref('medium');
+
+const THINKING_LABELS = {
+  minimal: 'Minimal',
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'Extra High',
+};
+
+const formatThinkingLabel = (lvl) => THINKING_LABELS[lvl] || lvl;
+
+const currentModelObj = computed(() =>
+  availableModels.value.find((m) => m.id === selectedModel.value) || availableModels.value[0] || null
+);
+
+const availableThinkingLevels = computed(() =>
+  currentModelObj.value?.thinking_levels || []
+);
+
+const persistModelPrefs = () => {
+  try {
+    chrome.storage.local.set({
+      chatModel: selectedModel.value,
+      chatThinkingLevel: selectedThinkingLevel.value,
+    });
+  } catch (e) {
+    // ignore storage errors in non-extension contexts
+  }
+};
+
+const onModelChange = (newModelId) => {
+  selectedModel.value = newModelId;
+  const spec = availableModels.value.find((m) => m.id === newModelId);
+  if (spec) {
+    const levels = spec.thinking_levels || [];
+    if (!levels.includes(selectedThinkingLevel.value)) {
+      selectedThinkingLevel.value = spec.default_thinking_level || levels[0] || '';
+    }
+  }
+  persistModelPrefs();
+};
+
+const onThinkingLevelChange = (newLevel) => {
+  selectedThinkingLevel.value = newLevel;
+  persistModelPrefs();
+};
+
+const loadChatConfig = async () => {
+  try {
+    const [stored, configResp] = await Promise.all([
+      chrome.storage.local.get(['chatModel', 'chatThinkingLevel']).catch(() => ({})),
+      chrome.runtime.sendMessage({ name: 'get-chat-config' }).catch(() => null),
+    ]);
+
+    if (configResp?.success && configResp.data?.models?.length) {
+      availableModels.value = configResp.data.models;
+      selectedModel.value = configResp.data.default_model || availableModels.value[0].id;
+      selectedThinkingLevel.value =
+        configResp.data.default_thinking_level ||
+        availableModels.value[0].default_thinking_level ||
+        'medium';
+    }
+
+    if (stored?.chatModel && availableModels.value.some((m) => m.id === stored.chatModel)) {
+      selectedModel.value = stored.chatModel;
+    }
+
+    const activeSpec = availableModels.value.find((m) => m.id === selectedModel.value);
+    const allowed = activeSpec?.thinking_levels || [];
+    if (stored?.chatThinkingLevel && allowed.includes(stored.chatThinkingLevel)) {
+      selectedThinkingLevel.value = stored.chatThinkingLevel;
+    } else if (allowed.length && !allowed.includes(selectedThinkingLevel.value)) {
+      selectedThinkingLevel.value = activeSpec?.default_thinking_level || allowed[0];
+    }
+  } catch (err) {
+    console.log('[WARN]', 'Failed to load chat model config, using fallback:', err);
+  }
+};
 
 // HTML attribute escape — used by the chip substitution below.
 // Collapse ALL whitespace FIRST: a newline inside an attribute value breaks
@@ -436,6 +580,7 @@ const scrollToBottom = () => {
 
 onMounted(() => {
     console.log('ChatInterface: mounted with sessionId:', props.sessionId, 'initialSummary:', props.initialSummary);
+    loadChatConfig();
     loadMessages();
     
     // Listen for SSE messages from background
@@ -701,13 +846,15 @@ const sendMessage = async () => {
 
         if (response && response.success) {
             const messageId = response.data.id || response.data.data.id;
-             // Start streaming (with optional skill override)
+             // Start streaming (with optional skill, model, and thinking level overrides)
              chrome.runtime.sendMessage({
                  name: 'stream-chat-response',
                  data: {
                      sessionId: props.sessionId,
                      messageId: messageId,
-                     skill: skill
+                     skill: skill,
+                     model: selectedModel.value || undefined,
+                     thinkingLevel: selectedThinkingLevel.value || undefined,
                  }
              });
         } else {
@@ -805,11 +952,10 @@ const sendMessage = async () => {
 }
 
 .message-text {
-  line-height: 1.7;
-  font-size: 22px;
-  font-family: 'Source Sans 3', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  line-height: 1.5;
+  font-size: 0.95rem;
+  font-family: 'Roboto Mono', monospace;
   color: #292524;
-  letter-spacing: 0.01em;
 }
 
 :deep(.message-text h2) {
@@ -832,7 +978,7 @@ const sendMessage = async () => {
 }
 :deep(.message-text p) {
     margin: 0 0 1em 0;
-    line-height: 1.7;
+    line-height: 1.5;
 }
 :deep(.message-text p:last-child) {
     margin-bottom: 0;
@@ -847,7 +993,7 @@ const sendMessage = async () => {
 }
 :deep(.message-text li) {
     margin-bottom: 0.5em;
-    line-height: 1.65;
+    line-height: 1.5;
 }
 :deep(.message-text strong) {
     font-weight: 700;
@@ -993,6 +1139,93 @@ const sendMessage = async () => {
   display: flex;
   gap: 0.5rem;
   align-items: center;
+}
+
+.model-controls-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  padding-inline: 0.25rem;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.model-select-pill {
+  display: inline-flex;
+  align-items: center;
+}
+
+.chat-inline-select {
+  font-family: 'Roboto Mono', monospace;
+  font-size: 0.74rem;
+  line-height: 1.3;
+  color: var(--text-color-secondary, #57534e);
+  background: var(--surface-50, #f5f5f4);
+  border: 1px solid var(--surface-border, #e7e5e4);
+  border-radius: 999px;
+  padding: 0.2rem 0.6rem;
+  cursor: pointer;
+  transition: border-color 0.15s, background-color 0.15s, color 0.15s;
+}
+
+.chat-inline-select:hover:not(:disabled) {
+  border-color: var(--primary-color, #44403c);
+  color: var(--text-color, #1c1917);
+  background: var(--surface-100, #e7e5e4);
+}
+
+.chat-inline-select:focus-visible {
+  outline: 2px solid var(--primary-color, #44403c);
+  outline-offset: 1px;
+}
+
+.chat-inline-select:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+@supports (appearance: base-select) {
+  .chat-inline-select,
+  .chat-inline-select::picker(select) {
+    appearance: base-select;
+  }
+
+  .chat-inline-select::picker(select) {
+    font-family: 'Roboto Mono', monospace;
+    font-size: 0.76rem;
+    background: var(--surface-card, #ffffff);
+    color: var(--text-color, #292524);
+    border: 1px solid var(--surface-border, #d6d3d1);
+    border-radius: 8px;
+    padding: 0.25rem;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+  }
+
+  .chat-inline-select::picker-icon {
+    color: var(--text-color-secondary, #78716c);
+    font-size: 0.65rem;
+  }
+
+  .chat-inline-select option {
+    padding: 0.35rem 0.55rem;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+
+  .chat-inline-select option:hover {
+    background: var(--surface-100, #f5f5f4);
+  }
 }
 
 :deep(.chat-input-container .p-autocomplete) {

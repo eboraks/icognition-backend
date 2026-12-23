@@ -4,6 +4,47 @@ import { getAuth } from 'firebase/auth';
 import { chatService } from '@/services/chatService.js';
 import { useAuthStore } from './auth_store.js';
 
+export interface ChatModelOption {
+  id: string;
+  label: string;
+  short_label: string;
+  description?: string;
+  model_id?: string;
+  thinking_levels: string[];
+  default_thinking_level: string | null;
+}
+
+export interface ChatAgentConfig {
+  default_model: string;
+  default_thinking_level: string | null;
+  research_model: string;
+  research_thinking_level: string | null;
+  models: ChatModelOption[];
+}
+
+const FALLBACK_CHAT_CONFIG: ChatAgentConfig = {
+  default_model: 'hydrogen',
+  default_thinking_level: 'medium',
+  research_model: 'neon',
+  research_thinking_level: 'high',
+  models: [
+    {
+      id: 'hydrogen',
+      label: 'Gemini 4 Hydrogen',
+      short_label: 'Hydrogen',
+      thinking_levels: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+      default_thinking_level: 'medium',
+    },
+    {
+      id: 'neon',
+      label: 'Gemini 4 Neon',
+      short_label: 'Neon',
+      thinking_levels: ['low', 'medium', 'high', 'xhigh'],
+      default_thinking_level: 'high',
+    },
+  ],
+};
+
 // One web citation chip, attached to a message after the `done` event.
 export interface WebCitation {
   id: string;       // cite-... — matches the <source web_id="..."/> marker
@@ -56,6 +97,72 @@ export const useChatStore = defineStore('chat', () => {
   const chatContextEntityIds = ref<Set<number>>(new Set());
   const chatContextDocumentIds = ref<Set<number>>(new Set());
   const chatFilterActive = ref(false);
+
+  // YAML-driven model & thinking level selection
+  const chatConfig = ref<ChatAgentConfig>(FALLBACK_CHAT_CONFIG);
+  const chatConfigLoaded = ref(false);
+  const selectedModel = ref<string>(
+    localStorage.getItem('icog_chat_model') || FALLBACK_CHAT_CONFIG.default_model
+  );
+  const selectedThinkingLevel = ref<string>(
+    localStorage.getItem('icog_chat_thinking_level') ||
+      FALLBACK_CHAT_CONFIG.default_thinking_level ||
+      'medium'
+  );
+
+  async function loadChatConfig(force = false) {
+    if (chatConfigLoaded.value && !force) return;
+    try {
+      const response = await chatService.getChatConfig();
+      const data = response.data as ChatAgentConfig;
+      if (data && Array.isArray(data.models) && data.models.length > 0) {
+        chatConfig.value = data;
+        chatConfigLoaded.value = true;
+
+        const storedModel = localStorage.getItem('icog_chat_model');
+        if (storedModel && data.models.some((m) => m.id === storedModel)) {
+          selectedModel.value = storedModel;
+        } else {
+          selectedModel.value = data.default_model || data.models[0].id;
+        }
+
+        const spec = data.models.find((m) => m.id === selectedModel.value) || data.models[0];
+        const allowed = spec.thinking_levels || [];
+        const storedThinking = localStorage.getItem('icog_chat_thinking_level');
+        if (storedThinking && allowed.includes(storedThinking)) {
+          selectedThinkingLevel.value = storedThinking;
+        } else if (allowed.length > 0) {
+          selectedThinkingLevel.value =
+            (selectedModel.value === data.default_model ? data.default_thinking_level : null) ||
+            spec.default_thinking_level ||
+            allowed[0];
+        } else {
+          selectedThinkingLevel.value = '';
+        }
+      }
+    } catch (err) {
+      console.warn('Failed to load chat model config, using defaults:', err);
+    }
+  }
+
+  function setSelectedModel(modelId: string) {
+    selectedModel.value = modelId;
+    localStorage.setItem('icog_chat_model', modelId);
+    const spec = chatConfig.value.models.find((m) => m.id === modelId);
+    if (spec) {
+      const allowed = spec.thinking_levels || [];
+      if (!allowed.includes(selectedThinkingLevel.value)) {
+        const nextLevel = spec.default_thinking_level || allowed[0] || '';
+        selectedThinkingLevel.value = nextLevel;
+        localStorage.setItem('icog_chat_thinking_level', nextLevel);
+      }
+    }
+  }
+
+  function setSelectedThinkingLevel(level: string) {
+    selectedThinkingLevel.value = level;
+    localStorage.setItem('icog_chat_thinking_level', level);
+  }
   const authStore = useAuthStore();
   let eventSource: EventSource | null = null;
   let streamingMessageId: string | null = null;
@@ -146,7 +253,13 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
-  async function sendMessage(messageContent: string, sessionId?: number, skill?: string) {
+  async function sendMessage(
+    messageContent: string,
+    sessionId?: number,
+    skill?: string,
+    model?: string,
+    thinkingLevel?: string
+  ) {
     if (!authStore.currentUser) {
       console.error('No active user.');
       return;
@@ -211,7 +324,13 @@ export const useChatStore = defineStore('chat', () => {
       }
 
       // Start SSE stream for AI response
-      await streamChatResponse(activeSession.value.id, messageId, skill);
+      await streamChatResponse(
+        activeSession.value.id,
+        messageId,
+        skill,
+        model ?? selectedModel.value,
+        thinkingLevel ?? selectedThinkingLevel.value
+      );
     } catch (error) {
       console.error('Failed to send message:', error);
       // Update placeholder with error
@@ -228,7 +347,13 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
-  async function streamChatResponse(sessionId: number, messageId: number, skill?: string) {
+  async function streamChatResponse(
+    sessionId: number,
+    messageId: number,
+    skill?: string,
+    model?: string,
+    thinkingLevel?: string
+  ) {
     const startTime = Date.now();
     const log = (msg: string) => console.log(`[${new Date().toISOString()}] [Chat SSE] ${msg}`);
 
@@ -271,8 +396,11 @@ export const useChatStore = defineStore('chat', () => {
       }
 
       // Create SSE connection with authentication
-      const skillParam = skill ? `&skill=${encodeURIComponent(skill)}` : '';
-      const streamUrl = `${apiBase}/api/v1/chat/sessions/${sessionId}/stream?message_id=${messageId}${skillParam}`;
+      const params = new URLSearchParams({ message_id: String(messageId) });
+      if (skill) params.set('skill', skill);
+      if (model) params.set('model', model);
+      if (thinkingLevel) params.set('thinking_level', thinkingLevel);
+      const streamUrl = `${apiBase}/api/v1/chat/sessions/${sessionId}/stream?${params.toString()}`;
       log(`Fetching SSE stream from: ${streamUrl}`);
 
       // Use fetch with ReadableStream for SSE (EventSource doesn't support custom headers)
@@ -601,6 +729,12 @@ export const useChatStore = defineStore('chat', () => {
     chatContextEntityIds,
     chatContextDocumentIds,
     chatFilterActive,
+    chatConfig,
+    selectedModel,
+    selectedThinkingLevel,
+    loadChatConfig,
+    setSelectedModel,
+    setSelectedThinkingLevel,
     loadSessions,
     createSession,
     loadMessages,

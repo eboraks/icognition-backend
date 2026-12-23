@@ -7,6 +7,7 @@ from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_core.messages import HumanMessage
 from dotenv import load_dotenv
 
+from app.core.config import settings
 from app.utils.logging import get_logger
 from app.utils.langfuse_worker import get_langfuse_handler
 
@@ -20,7 +21,7 @@ class ImageAnalysisService:
     """
     def __init__(self):
         self.api_key = os.getenv("GOOGLE_API_KEY")
-        self.llm_model_name = os.getenv("GEMINI_FLASH_MODEL", "gemini-1.5-flash")
+        self.llm_model_name = settings.GEMINI_FLASH_MODEL
         
         if not self.api_key:
             logger.error("GOOGLE_API_KEY not found! Image analysis will fail.")

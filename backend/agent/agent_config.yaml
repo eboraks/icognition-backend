@@ -1,0 +1,140 @@
+# iCognition Agent & Model Configuration
+#
+# Drives model selection, thinking levels, memory backends, middleware, tools,
+# and research pipeline budgets. Changes here take effect without editing code
+# (reloaded automatically whenever this file's mtime changes).
+
+defaults:
+  chat_model: "hydrogen"
+  chat_thinking_level: "medium"
+  research_model: "neon"
+  research_thinking_level: "high"
+  research_subagent_model: "hydrogen"
+  research_subagent_thinking_level: "low"
+  summarizer_model: "flash-lite"
+  fallback_model: "flash"
+
+# Models available to the backend and exposed in the chat UI dropdown
+# when `selectable: true`.
+# If `env_var` is set and present in the environment, it overrides `model_id`.
+models:
+  - id: "hydrogen"
+    label: "Gemini 4 Hydrogen"
+    short_label: "Hydrogen"
+    description: "Fast everyday reasoning and chat"
+    env_var: "GEMINI_HYDROGEN_MODEL"
+    model_id: "gemini-4-hydrogen"
+    selectable: true
+    default_thinking_level: "medium"
+    thinking_levels: ["minimal", "low", "medium", "high", "xhigh"]
+    temperature: 0.2
+    max_output_tokens: 8192
+
+  - id: "neon"
+    label: "Gemini 4 Neon"
+    short_label: "Neon"
+    description: "Deep reasoning and research synthesis"
+    env_var: "GEMINI_REASONING_MODEL"
+    model_id: "gemini-4-neon"
+    selectable: true
+    default_thinking_level: "high"
+    thinking_levels: ["low", "medium", "high", "xhigh"]
+    temperature: 0.2
+    max_output_tokens: 8192
+
+  - id: "carbon"
+    label: "Gemini 4 Carbon"
+    short_label: "Carbon"
+    description: "Complex logic and problem solving"
+    model_id: "gemini-4-carbon"
+    selectable: true
+    default_thinking_level: "high"
+    thinking_levels: ["low", "medium", "high", "xhigh"]
+    temperature: 0.2
+    max_output_tokens: 8192
+
+  - id: "flash"
+    label: "Gemini 3.8 Flash"
+    short_label: "3.8 Flash"
+    description: "High-speed fallback and lightweight chat"
+    model_id: "gemini-3.8-flash"
+    selectable: true
+    default_thinking_level: "low"
+    thinking_levels: ["minimal", "low", "medium", "high"]
+    temperature: 0.2
+    max_output_tokens: 8192
+
+  - id: "flash-lite"
+    label: "Gemini 3.5 Flash-Lite"
+    short_label: "Flash-Lite"
+    description: "Ultra-low latency summarization and typeahead"
+    env_var: "GEMINI_SUMMARIZER_MODEL"
+    model_id: "gemini-3.5-flash-lite"
+    selectable: false
+    default_thinking_level: null
+    thinking_levels: []
+    temperature: 0.0
+    max_output_tokens: 2048
+
+agent:
+  memory:
+    short_term:
+      enabled: true                 # AsyncPostgresSaver (per-thread checkpoints)
+    long_term:
+      enabled: true                 # AsyncPostgresStore (cross-session user memory)
+      namespace_prefix: "memories"
+      max_recalled_memories: 8      # Max saved user memories injected per turn
+      include_memory_tools: true    # Expose remember_user_fact / recall_user_memories tools
+
+  middleware:
+    summarization:
+      enabled: true
+      trigger_tokens: 60000
+      keep_messages: 20
+
+    context_editing:
+      enabled: true
+      trigger_tokens: 40000
+      clear_at_least: 0
+      keep_tool_uses: 3
+      clear_tool_inputs: false
+      exclude_tools: []
+      placeholder: "[earlier tool output cleared to save context]"
+
+    model_retry:
+      enabled: true
+      max_retries: 2
+      backoff_factor: 2.0
+      initial_delay: 1.0
+      max_delay: 15.0
+      on_failure: "continue"
+
+    tool_retry:
+      enabled: true
+      max_retries: 2
+      backoff_factor: 2.0
+      initial_delay: 1.0
+      max_delay: 15.0
+      on_failure: "continue"
+
+    model_fallback:
+      enabled: true
+
+    tool_call_limit:
+      enabled: true
+      run_limit: 8
+      exit_behavior: "continue"
+
+  tools:
+    retrieve_documents: true
+    fetch_social_post: true
+    tavily_search: true
+    tavily_extract: true
+    knowledge_graph: true
+
+  research:
+    max_subagents: 3
+    max_tool_calls_per_subagent: 4
+    max_critic_loops: 1
+    planner_max_output_tokens: 4096
+    writer_max_output_tokens: 8192

@@ -1,32 +1,57 @@
 """
-Research sub-agent: a small ReAct loop that researches a single sub-topic.
+Research sub-agent backed by LangChain's ``create_agent``.
 
 Each sub-agent runs in parallel as part of the research multi-agent workflow.
-It uses Tavily for search and extract, and saves worthwhile findings as
-Document rows linked to the parent ResearchSession.
+It uses Tavily for search and extract, saves worthwhile findings as Document
+rows linked to the parent ResearchSession, and uses ``ToolCallLimitMiddleware``
++ retry middleware rather than a hand-rolled tool loop.
 """
 
-from typing import Any, Dict, List, Optional
-
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
-from langchain_core.tools import tool
-from langchain_google_genai import ChatGoogleGenerativeAI
-from sqlalchemy.ext.asyncio import AsyncSession
+from __future__ import annotations
 
 import asyncio
+from typing import Any, Dict, List
 
-from app.core.config import settings
-from app.chat_workflows.tavily_tools import get_tavily_search_tool, get_tavily_extract_tool
+from langchain.agents import create_agent
+from langchain.agents.middleware import (
+    ModelRetryMiddleware,
+    ToolCallLimitMiddleware,
+    ToolRetryMiddleware,
+)
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.tools import tool
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.chat_workflows.tavily_tools import get_tavily_extract_tool, get_tavily_search_tool
+from app.services.agent_config_service import build_chat_model
 from app.services.document_service import DocumentService
 from app.services.prompt_service import get_prompt
 from app.services.prompt_utils import PromptType
-from app.utils.logging import get_logger
 from app.utils.langfuse_worker import get_langfuse_handler
+from app.utils.logging import get_logger
 
 logger = get_logger(__name__)
 
-# Hard caps for v1
 MAX_DOCS_PER_SUBAGENT = 3
+
+
+def _extract_text(content: Any) -> str:
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: List[str] = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict):
+                if str(item.get("type", "")).lower() in ("thinking", "reasoning", "thought"):
+                    continue
+                if item.get("text"):
+                    parts.append(str(item["text"]))
+        return "".join(parts)
+    return str(content)
 
 
 def _make_save_research_document_tool(
@@ -35,10 +60,7 @@ def _make_save_research_document_tool(
     research_session_id: int,
     saved_doc_ids: List[int],
 ):
-    """
-    Build a `save_research_document` tool that closes over the sub-agent's state
-    so it can persist documents during the tool-call loop.
-    """
+    """Build a ``save_research_document`` tool closed over this sub-agent's state."""
 
     @tool
     async def save_research_document(url: str, title: str = "") -> str:
@@ -54,7 +76,6 @@ def _make_save_research_document_tool(
         Returns:
             Confirmation with document ID, or error message.
         """
-        # Per-subagent cap
         if len(saved_doc_ids) >= MAX_DOCS_PER_SUBAGENT:
             return f"Document save limit reached ({MAX_DOCS_PER_SUBAGENT} per sub-agent)"
 
@@ -66,9 +87,6 @@ def _make_save_research_document_tool(
                 title=title or None,
             )
 
-            # If the fetch produced nothing usable (bot-blocked 403, decoder
-            # failure flagged by the fetcher, redirect loop, etc.), don't keep
-            # an empty node around in the research graph — delete and report.
             if not document.content or not document.content.strip():
                 meta = document.document_metadata or {}
                 fetch_error = (
@@ -80,35 +98,34 @@ def _make_save_research_document_tool(
                 await db_session.delete(document)
                 await db_session.commit()
                 logger.info(
-                    f"Sub-agent discarded research doc {doc_id_for_log} for {url}: {fetch_error}"
+                    "Sub-agent discarded research doc %s for %s: %s",
+                    doc_id_for_log,
+                    url,
+                    fetch_error,
                 )
                 return f"Skipped {url}: fetch failed ({fetch_error})"
 
-            # Sanitize raw_html: strip null bytes that PostgreSQL rejects
             if document.raw_html:
                 document.raw_html = document.raw_html.replace("\x00", "")
 
-            # Link to research session
             document.research_session_id = research_session_id
             await db_session.commit()
             await db_session.refresh(document)
 
             saved_doc_ids.append(document.id)
             logger.info(
-                f"Sub-agent saved document {document.id} for research_session={research_session_id}"
+                "Sub-agent saved document %s for research_session=%s",
+                document.id,
+                research_session_id,
             )
 
-            # Fire-and-forget: run the same ingestion steps as bookmarks —
-            # DSPy content analysis (summary + bullet points) → embeddings → KG.
-            # Without the DSPy step the Details panel has no ai_markdown_content
-            # to render for research-saved documents.
             from datetime import datetime
             from sqlalchemy import select
+            from app.db.database import async_session as get_async_session
             from app.models import Document
             from app.services.dspy_content_service import get_dspy_content_service
-            from app.services.kg_pipeline import process_document_kg_background
             from app.services.embedding_service import get_embedding_service
-            from app.db.database import async_session as get_async_session
+            from app.services.kg_pipeline import process_document_kg_background
 
             async def _process_research_doc(doc_id, uid):
                 try:
@@ -118,7 +135,7 @@ def _make_save_research_document_tool(
                         )
                         doc = fresh.scalar_one_or_none()
                         if doc is None:
-                            logger.warning(f"Research doc {doc_id} vanished before post-processing")
+                            logger.warning("Research doc %s vanished before post-processing", doc_id)
                             return
 
                         if doc.content and doc.content.strip():
@@ -129,13 +146,13 @@ def _make_save_research_document_tool(
                                     title=doc.title,
                                     url=doc.url,
                                 )
-                                doc.ai_is_about = analysis['summary']
-                                doc.ai_markdown_content = analysis.get('markdown_content', '')
-                                doc.extracted_content = analysis['extracted_content']
-                                doc.source_type = analysis['extracted_content']['source_type']
+                                doc.ai_is_about = analysis["summary"]
+                                doc.ai_markdown_content = analysis.get("markdown_content", "")
+                                doc.extracted_content = analysis["extracted_content"]
+                                doc.source_type = analysis["extracted_content"]["source_type"]
                                 doc.updated_at = datetime.now()
                             except Exception as e:
-                                logger.error(f"DSPy analysis failed for research doc {doc_id}: {e}")
+                                logger.error("DSPy analysis failed for research doc %s: %s", doc_id, e)
 
                         emb_svc = get_embedding_service()
                         await emb_svc.generate_and_store_document_embeddings(
@@ -145,13 +162,13 @@ def _make_save_research_document_tool(
 
                     await process_document_kg_background(doc_id, uid)
                 except Exception as e:
-                    logger.error(f"Background processing for research doc {doc_id}: {e}")
+                    logger.error("Background processing for research doc %s: %s", doc_id, e)
 
             asyncio.create_task(_process_research_doc(document.id, user_id))
 
             return f"Saved document {document.id}: {document.title}"
         except Exception as e:
-            logger.error(f"save_research_document failed for {url}: {e}")
+            logger.error("save_research_document failed for %s: %s", url, e)
             try:
                 await db_session.rollback()
             except Exception:
@@ -170,24 +187,12 @@ async def run_subagent(
     max_tool_calls: int = 4,
 ) -> Dict[str, Any]:
     """
-    Run a research sub-agent for a single sub-topic.
-
-    The sub-agent is a tool-call loop that uses Tavily search/extract and a
-    save_research_document tool. It runs until either the LLM stops calling
-    tools or the tool call budget is exhausted.
-
-    Returns:
-        {
-            "sub_topic": str,
-            "saved_doc_ids": List[int],
-            "findings_summary": str,
-            "tool_calls_used": int,
-        }
+    Run a research sub-agent for a single sub-topic using ``create_agent``
+    with ``ToolCallLimitMiddleware`` and retry middleware.
     """
     saved_doc_ids: List[int] = []
-    extracted_contents: List[Dict[str, str]] = []  # captured from tavily_extract calls
+    extracted_contents: List[Dict[str, str]] = []
 
-    # Build tools (all closed over sub-agent state)
     search_tool = get_tavily_search_tool()
     extract_tool = get_tavily_extract_tool()
     save_tool = _make_save_research_document_tool(
@@ -200,105 +205,77 @@ async def run_subagent(
             "sub_topic": sub_topic,
             "saved_doc_ids": [],
             "findings_summary": "Tavily API not configured.",
+            "extracted_contents": [],
             "tool_calls_used": 0,
         }
 
-    tools = [search_tool, extract_tool, save_tool]
-    tool_map = {t.name: t for t in tools}
+    # Wrap tavily_extract so extracted content is captured for the final writer
+    @tool
+    async def tavily_extract(url: str) -> str:
+        """Extract clean markdown content from a single URL using Tavily."""
+        result = await extract_tool.ainvoke({"url": url})
+        result_str = str(result or "")
+        if result_str and not result_str.startswith("Error"):
+            extracted_contents.append({"url": url, "content": result_str[:2000]})
+        return result_str
 
-    # LLM with optional Langfuse tracing
     lf_handler = get_langfuse_handler()
-    llm_kwargs = {}
-    if lf_handler:
-        llm_kwargs["callbacks"] = [lf_handler]
+    callbacks = [lf_handler] if lf_handler else None
 
-    llm = ChatGoogleGenerativeAI(
-        model=settings.GEMINI_FLASH_MODEL,
-        google_api_key=settings.GOOGLE_API_KEY,
+    llm, _, _ = build_chat_model(
+        role="research_subagent",
         temperature=0.2,
-        **llm_kwargs,
+        callbacks=callbacks,
     )
-    llm_with_tools = llm.bind_tools(tools)
 
-    # System prompt
     prompt_obj = get_prompt(PromptType.CHAT_RESEARCH_SUBAGENT.value)
     if not prompt_obj or not prompt_obj.system_prompt:
-        raise ValueError(f"Missing prompt: {PromptType.CHAT_RESEARCH_SUBAGENT.value}. Add it to backend/agent/prompts/research.yaml")
+        raise ValueError(
+            f"Missing prompt: {PromptType.CHAT_RESEARCH_SUBAGENT.value}. "
+            "Add it to backend/agent/prompts/research.yaml"
+        )
     system_text = prompt_obj.system_prompt.format(
         sub_topic=sub_topic, brief=brief, max_tool_calls=max_tool_calls
     )
 
-    messages: List[Any] = [
-        SystemMessage(content=system_text),
-        HumanMessage(content=f"Research the sub-topic: {sub_topic}"),
-    ]
+    subagent = create_agent(
+        model=llm,
+        tools=[search_tool, tavily_extract, save_tool],
+        system_prompt=system_text,
+        middleware=[
+            ModelRetryMiddleware(max_retries=2, backoff_factor=2.0, initial_delay=1.0),
+            ToolRetryMiddleware(max_retries=2, backoff_factor=2.0, initial_delay=1.0),
+            ToolCallLimitMiddleware(run_limit=max_tool_calls, exit_behavior="continue"),
+        ],
+        name="icognition_research_subagent",
+    )
 
-    tool_calls_used = 0
     findings_summary = ""
+    tool_calls_used = 0
+    try:
+        result = await subagent.ainvoke(
+            {"messages": [HumanMessage(content=f"Research the sub-topic: {sub_topic}")]},
+            config={"callbacks": callbacks} if callbacks else None,
+        )
+        out_messages = result.get("messages") or []
+        tool_calls_used = sum(1 for m in out_messages if isinstance(m, ToolMessage))
+        for m in reversed(out_messages):
+            if isinstance(m, AIMessage) and not getattr(m, "tool_calls", None):
+                findings_summary = _extract_text(m.content).strip()
+                if findings_summary:
+                    break
+    except Exception as e:
+        logger.error("Sub-agent execution failed for '%s': %s", sub_topic, e, exc_info=True)
+        findings_summary = f"Sub-agent encountered errors: {e}"
 
-    # Tool-call loop
-    while tool_calls_used < max_tool_calls:
-        try:
-            response: AIMessage = await llm_with_tools.ainvoke(messages)
-        except Exception as e:
-            logger.error(f"Sub-agent LLM call failed: {e}")
-            break
-
-        messages.append(response)
-
-        # If no tool calls, the LLM is done — capture its final text as the summary
-        if not response.tool_calls:
-            findings_summary = response.content or ""
-            break
-
-        # Execute tool calls (sequentially to respect budget)
-        for tc in response.tool_calls:
-            if tool_calls_used >= max_tool_calls:
-                break
-            tool_name = tc["name"]
-            tool_args = tc.get("args", {})
-            tool_id = tc["id"]
-
-            tool_fn = tool_map.get(tool_name)
-            if tool_fn is None:
-                tool_result = f"Unknown tool: {tool_name}"
-            else:
-                try:
-                    tool_result = await tool_fn.ainvoke(tool_args)
-                except Exception as e:
-                    logger.error(f"Tool {tool_name} failed: {e}")
-                    tool_result = f"Tool error: {str(e)}"
-
-            # Capture extracted content for the writer
-            if tool_name == "tavily_extract" and tool_result and not tool_result.startswith("Error"):
-                extracted_contents.append({
-                    "url": tool_args.get("url", ""),
-                    "content": str(tool_result)[:2000],
-                })
-
-            messages.append(
-                ToolMessage(content=str(tool_result), tool_call_id=tool_id)
-            )
-            tool_calls_used += 1
-
-    # If we exited the loop due to budget exhaustion without a summary,
-    # ask the LLM to summarize from what it has.
     if not findings_summary:
-        try:
-            messages.append(
-                HumanMessage(
-                    content="Tool budget exhausted. Provide a 2-3 sentence summary of what you found."
-                )
-            )
-            final_response: AIMessage = await llm.ainvoke(messages)
-            findings_summary = final_response.content or "No findings."
-        except Exception as e:
-            logger.error(f"Sub-agent final summary failed: {e}")
-            findings_summary = f"Sub-agent encountered errors: {e}"
+        findings_summary = "No findings summarized."
 
     logger.info(
-        f"Sub-agent for '{sub_topic}' complete: "
-        f"{len(saved_doc_ids)} docs saved, {tool_calls_used} tool calls used"
+        "Sub-agent for '%s' complete: %d docs saved, %d tool calls used",
+        sub_topic,
+        len(saved_doc_ids),
+        tool_calls_used,
     )
 
     return {

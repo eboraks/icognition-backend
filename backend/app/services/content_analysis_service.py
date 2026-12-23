@@ -13,6 +13,7 @@ from langchain_core.prompts import ChatPromptTemplate
 from langgraph.graph import StateGraph, END
 from dotenv import load_dotenv
 
+from app.core.config import settings
 from app.models import LLMContentExtraction, PageType
 from app.services.prompt_service import get_prompt
 from app.services.prompt_utils import PromptType
@@ -49,7 +50,7 @@ class ContentAnalysisService:
     
     def __init__(self):
         self.api_key = os.getenv("GOOGLE_API_KEY")
-        self.llm_model_name = os.getenv("GEMINI_FLASH_MODEL", "gemini-1.5-flash")
+        self.llm_model_name = settings.GEMINI_FLASH_MODEL
         
         if not self.api_key:
             logger.error("GOOGLE_API_KEY not found! Content analysis will fail.")

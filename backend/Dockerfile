@@ -18,8 +18,7 @@ COPY alembic.ini .
 COPY ./migrations ./migrations
 COPY ./app ./app
 COPY ./scripts ./scripts
-# Prompt YAMLs — loaded at runtime from /app/agent/prompts/ by prompt_service.py.
-# Without this the chat graph can't build ("Missing prompt 'Chat Agent: Reflection'").
+# Agent & prompt YAMLs — loaded at runtime from /app/agent/ by agent_config_service.py and prompt_service.py.
 COPY ./agent ./agent
 
 # Run the app

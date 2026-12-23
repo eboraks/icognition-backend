@@ -14,7 +14,7 @@
   },
   "dependencies": {
     "@primevue/themes": "^4.3.9",
-    "firebase": "^11.2.0",
+    "firebase": "^13.5.1",
     "marked": "^17.0.3",
     "moment": "^2.30.1",
     "primeflex": "^3.3.1",
@@ -26,7 +26,7 @@
   "devDependencies": {
     "@types/marked": "^5.0.2",
     "@vitejs/plugin-vue": "^5.1.4",
-    "vite": "^5.4.10",
+    "vite": "^8.4.5",
     "vite-plugin-static-copy": "^2.1.0"
   }
 }

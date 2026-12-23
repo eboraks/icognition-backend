@@ -23,6 +23,11 @@ apiClient.interceptors.request.use(async (config) => {
 });
 
 export const chatService = {
+  // === Agent & Model Configuration (YAML-driven) ===
+  getChatConfig() {
+    return apiClient.get('/api/v1/chat/config');
+  },
+
   // === Session Management ===
   createSession(title: string, scopeType: string, scopeId: number | null) {
     return apiClient.post('/api/v1/chat/sessions', { title, scope_type: scopeType, scope_id: scopeId });
@@ -53,9 +58,18 @@ export const chatService = {
     return apiClient.post(`/api/v1/chat/sessions/${sessionId}/messages`, { content });
   },
 
-  // Build the SSE stream URL with optional skill override
-  getStreamUrl(sessionId: number, messageId: number, skill?: string): string {
-    const base = `${apiBaseUrl}/api/v1/chat/sessions/${sessionId}/stream?message_id=${messageId}`;
-    return skill ? `${base}&skill=${encodeURIComponent(skill)}` : base;
+  // Build the SSE stream URL with optional skill, model, and thinking level overrides
+  getStreamUrl(
+    sessionId: number,
+    messageId: number,
+    skill?: string,
+    model?: string,
+    thinkingLevel?: string
+  ): string {
+    const params = new URLSearchParams({ message_id: String(messageId) });
+    if (skill) params.set('skill', skill);
+    if (model) params.set('model', model);
+    if (thinkingLevel) params.set('thinking_level', thinkingLevel);
+    return `${apiBaseUrl}/api/v1/chat/sessions/${sessionId}/stream?${params.toString()}`;
   },
 };

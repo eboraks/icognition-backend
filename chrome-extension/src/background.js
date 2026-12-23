@@ -54,6 +54,7 @@ const Endpoints = {
     chat_messages: '/api/v1/chat/sessions/{sessionId}/messages',
     chat_stream: '/api/v1/chat/sessions/{sessionId}/stream',
     chat_suggest: '/api/v1/chat/sessions/{sessionId}/suggest',
+    chat_config: '/api/v1/chat/config',
 }
 
 // Listen to changes in storage and if session_user changes, refresh the bookmarks cache, or delete the cache if the user logs out
@@ -689,6 +690,11 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         return true;
     }
 
+    if (request.name === 'get-chat-config') {
+        handleGetChatConfig().then(sendResponse);
+        return true;
+    }
+
     if (request.name === 'validate-session') {
         getFirebaseIdToken().then(token => {
             sendResponse({ valid: !!token });
@@ -764,9 +770,31 @@ async function handleSendChatMessage(data) {
     }
 }
 
+async function handleGetChatConfig() {
+    try {
+        const url = `${base_url}${Endpoints.chat_config}`;
+        const response = await fetch(url, {
+            method: 'GET',
+            headers: { 'Accept': 'application/json' },
+        });
+        if (!response.ok) {
+            throw new Error(`Failed to fetch chat config: ${response.status}`);
+        }
+        const config = await response.json();
+        return { success: true, data: config };
+    } catch (error) {
+        const errMsg = error?.message || error?.toString() || 'Unknown error';
+        console.log('[WARN]', `handleGetChatConfig failed at ${base_url}:`, errMsg);
+        return { success: false, error: errMsg };
+    }
+}
+
 async function handleStreamChatResponse(data) {
-    const { sessionId, messageId, skill } = data;
-    console.log(`Starting SSE stream for session ${sessionId}, message ${messageId}, skill: ${skill || 'auto'}`);
+    const { sessionId, messageId, skill, model, thinkingLevel } = data;
+    console.log(
+        `Starting SSE stream for session ${sessionId}, message ${messageId}, ` +
+        `skill: ${skill || 'auto'}, model: ${model || 'default'}, thinking: ${thinkingLevel || 'default'}`
+    );
 
     try {
         const token = await getFirebaseIdToken();
@@ -774,8 +802,11 @@ async function handleStreamChatResponse(data) {
             throw new Error('No authentication token available');
         }
 
-        const skillParam = skill ? `&skill=${encodeURIComponent(skill)}` : '';
-        const streamUrl = `${base_url}${Endpoints.chat_stream.replace('{sessionId}', sessionId)}?message_id=${messageId}${skillParam}`;
+        const params = new URLSearchParams({ message_id: String(messageId) });
+        if (skill) params.set('skill', skill);
+        if (model) params.set('model', model);
+        if (thinkingLevel) params.set('thinking_level', thinkingLevel);
+        const streamUrl = `${base_url}${Endpoints.chat_stream.replace('{sessionId}', sessionId)}?${params.toString()}`;
 
         const response = await fetch(streamUrl, {
             method: 'GET',

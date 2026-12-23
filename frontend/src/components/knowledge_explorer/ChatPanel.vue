@@ -107,6 +107,50 @@
           :disabled="!inputMessage.trim() || loading"
         />
       </div>
+      <div class="model-controls-row" v-if="availableModels.length > 0">
+        <label class="model-select-pill" title="Select AI model">
+          <span class="sr-only">AI Model</span>
+          <select
+            class="chat-inline-select"
+            name="chat-model"
+            aria-label="AI Model"
+            :value="chatStore.selectedModel"
+            :disabled="loading"
+            @change="chatStore.setSelectedModel(($event.target as HTMLSelectElement).value)"
+          >
+            <option
+              v-for="m in availableModels"
+              :key="m.id"
+              :value="m.id"
+            >
+              {{ m.short_label || m.label }}
+            </option>
+          </select>
+        </label>
+        <label
+          v-if="availableThinkingLevels.length > 0"
+          class="model-select-pill"
+          title="Select thinking depth"
+        >
+          <span class="sr-only">Thinking Level</span>
+          <select
+            class="chat-inline-select"
+            name="thinking-level"
+            aria-label="Thinking Level"
+            :value="chatStore.selectedThinkingLevel"
+            :disabled="loading"
+            @change="chatStore.setSelectedThinkingLevel(($event.target as HTMLSelectElement).value)"
+          >
+            <option
+              v-for="lvl in availableThinkingLevels"
+              :key="lvl"
+              :value="lvl"
+            >
+              {{ formatThinkingLabel(lvl) }}
+            </option>
+          </select>
+        </label>
+      </div>
     </div>
     <!-- Citation popover shown when a chip is hovered/focused. -->
     <div
@@ -636,6 +680,25 @@ const handleActionClick = async (action: { id: string; label: string }) => {
   }
 };
 
+const THINKING_LABELS: Record<string, string> = {
+  minimal: 'Minimal',
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'Extra High',
+};
+
+const formatThinkingLabel = (lvl: string) => THINKING_LABELS[lvl] || lvl;
+
+const availableModels = computed(() => chatStore.chatConfig?.models || []);
+const currentModelObj = computed(
+  () =>
+    availableModels.value.find((m) => m.id === chatStore.selectedModel) ||
+    availableModels.value[0] ||
+    null
+);
+const availableThinkingLevels = computed(() => currentModelObj.value?.thinking_levels || []);
+
 const sendMessage = async () => {
   if (!inputMessage.value.trim() || loading.value) {
     return;
@@ -788,6 +851,7 @@ function onMessagesClick(event: Event) {
 
 // Make the scroll content focusable so arrow keys work after clicking
 onMounted(() => {
+  chatStore.loadChatConfig();
   nextTick(() => {
     const el = messagesContainer.value?.$el?.querySelector('.p-scrollpanel-content');
     if (el) {
@@ -1103,6 +1167,92 @@ onBeforeUnmount(() => {
   display: flex;
   gap: 0.75rem;
   align-items: center;
+}
+
+.model-controls-row {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.model-select-pill {
+  display: inline-flex;
+  align-items: center;
+}
+
+.chat-inline-select {
+  font-family: 'Roboto Mono', monospace;
+  font-size: 0.76rem;
+  line-height: 1.3;
+  color: #57534e;
+  background: #f5f5f4;
+  border: 1px solid #e7e5e4;
+  border-radius: 999px;
+  padding: 0.22rem 0.65rem;
+  cursor: pointer;
+  transition: border-color 0.15s, background-color 0.15s, color 0.15s;
+}
+
+.chat-inline-select:hover:not(:disabled) {
+  border-color: #44403c;
+  color: #1c1917;
+  background: #e7e5e4;
+}
+
+.chat-inline-select:focus-visible {
+  outline: 2px solid #44403c;
+  outline-offset: 1px;
+}
+
+.chat-inline-select:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+@supports (appearance: base-select) {
+  .chat-inline-select,
+  .chat-inline-select::picker(select) {
+    appearance: base-select;
+  }
+
+  .chat-inline-select::picker(select) {
+    font-family: 'Roboto Mono', monospace;
+    font-size: 0.78rem;
+    background: #ffffff;
+    color: #292524;
+    border: 1px solid #d6d3d1;
+    border-radius: 8px;
+    padding: 0.25rem;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+  }
+
+  .chat-inline-select::picker-icon {
+    color: #78716c;
+    font-size: 0.65rem;
+  }
+
+  .chat-inline-select option {
+    padding: 0.35rem 0.55rem;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+
+  .chat-inline-select option:hover {
+    background: #f5f5f4;
+  }
 }
 
 :deep(.chat-input-container .p-autocomplete) {

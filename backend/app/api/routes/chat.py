@@ -7,6 +7,7 @@ from app.models import ChatSession, ChatMessage
 from pydantic import BaseModel
 from app.api.routes.websocket import manager
 from app.services.chat_agent_service import get_chat_agent_service, ChatAgentService
+from app.services.agent_config_service import get_agent_config
 from app.db.database import get_session, async_session
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
@@ -89,6 +90,15 @@ class ChatSessionCreate(BaseModel):
     title: str
     scope_type: str
     scope_id: int | None = None
+
+
+@router.get("/config")
+async def get_chat_config():
+    """
+    Return the YAML-driven model catalog, defaults, and supported thinking levels
+    so UI dropdowns stay in sync with ``backend/agent/agent_config.yaml``.
+    """
+    return get_agent_config().to_public_dict()
 
 @router.post("/sessions", response_model=ChatSession)
 async def create_chat_session(
@@ -253,6 +263,8 @@ async def stream_chat_response(
     session_id: int,
     message_id: int,
     skill: Optional[str] = None,
+    model: Optional[str] = None,
+    thinking_level: Optional[str] = None,
     user_context: UserContext = Depends(get_authenticated_user_context),
     chat_agent_service: ChatAgentService = Depends(get_chat_agent_service),
     chat_session_service: ChatSessionService = Depends(get_chat_session_service),
@@ -310,7 +322,12 @@ async def stream_chat_response(
 
             try:
                 async for chunk in chat_agent_service.get_stream(
-                    session_id, user_message, user_context.user.id, skill_override=skill,
+                    session_id,
+                    user_message,
+                    user_context.user.id,
+                    skill_override=skill,
+                    model_override=model,
+                    thinking_level_override=thinking_level,
                 ):
                     chunk_type = chunk.get("type")
 
@@ -443,6 +460,8 @@ async def chat_websocket_endpoint(
                     message_data = json.loads(data)
                     user_message = message_data.get('content', '')
                     ws_skill_override = message_data.get('skill', None)
+                    ws_model_override = message_data.get('model', None)
+                    ws_thinking_override = message_data.get('thinking_level', None)
 
                     if not user_message or not user_message.strip():
                         logger.warning(f"Empty message received from session {session_id}")
@@ -470,7 +489,14 @@ async def chat_websocket_endpoint(
                 response_message_id = str(uuid.uuid4())
 
                 try:
-                    async for chunk in chat_agent_service.get_stream(session_id, user_message, user_id, skill_override=ws_skill_override):
+                    async for chunk in chat_agent_service.get_stream(
+                        session_id,
+                        user_message,
+                        user_id,
+                        skill_override=ws_skill_override,
+                        model_override=ws_model_override,
+                        thinking_level_override=ws_thinking_override,
+                    ):
                         chunk_type = chunk.get("type")
                         
                         if chunk_type == "content":
