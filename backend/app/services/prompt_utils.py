@@ -31,6 +31,8 @@ class PromptType(Enum):
     CHAT_RESEARCH_SUBAGENT = "Chat Research: Subagent System"
     CHAT_RESEARCH_COVERAGE_CRITIC = "Chat Research: Coverage Critic"
     CHAT_RESEARCH_WRITER = "Chat Research: Writer"
+    NEWSLETTER_DAILY_REPORT = "Newsletter: Daily Report"
+    NEWSLETTER_MERGE_PASS = "Newsletter: Merge Pass"
     EXTRACT_NEWS = "Doc Extract: News"
     EXTRACT_BLOG = "Doc Extract: Blog"
     EXTRACT_SOCIAL = "Doc Extract: Social"

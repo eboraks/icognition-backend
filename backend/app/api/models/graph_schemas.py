@@ -4,7 +4,7 @@ Uses KG tables (kg_node, kg_edge, kg_node_document).
 """
 
 from pydantic import BaseModel, Field
-from typing import Optional
+from typing import Any, Dict, Optional
 from enum import Enum
 
 
@@ -121,6 +121,11 @@ class DocumentRead(BaseModel):
     id: int
     title: str
     url: Optional[str] = None
+    source_type: Optional[str] = None
+    content_type: Optional[str] = None
+    site_name: Optional[str] = None
+    metadata_keywords: Optional[str] = None
+    document_metadata: Optional[Dict[str, Any]] = None
     ai_markdown_content: Optional[str] = None
     entities: list[EntitySummary] = []
 

@@ -31,6 +31,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from sqlmodel import SQLModel
 from app.models import *  # Import all models
 from app.models_kg import *  # Import KG ontology models
+from app.models_newsletter import *  # Import newsletter pipeline models
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

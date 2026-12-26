@@ -59,6 +59,8 @@ dependencies = [
     # Google AI & Cloud
     "google-genai>=3.0.0",
     "google-cloud-storage>=2.18.2",
+    "google-api-python-client>=2.100.0",
+    "google-auth>=2.35.0",
     # PDF Processing — used by app.services.pdf_content_service
     "pymupdf4llm>=0.0.13",
     # File Handling

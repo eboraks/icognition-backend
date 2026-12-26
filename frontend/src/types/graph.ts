@@ -62,6 +62,11 @@ export interface DocumentRead {
   id: number
   title: string
   url?: string | null
+  source_type?: string | null
+  content_type?: string | null
+  site_name?: string | null
+  metadata_keywords?: string | null
+  document_metadata?: Record<string, any> | null
   ai_markdown_content?: string | null
   entities: EntitySummary[]
 }

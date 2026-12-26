@@ -77,7 +77,18 @@
           <!-- Document details -->
           <template v-else-if="graphStore.selectedType === 'document' && documentDetail">
             <div class="detail-header">
-              <span class="detail-type-badge">Document</span>
+              <div class="detail-badges-row">
+                <span class="detail-type-badge">
+                  {{ documentDetail.source_type === 'newsletter' ? 'Newsletter' : 'Document' }}
+                </span>
+                <span
+                  v-for="tag in documentTags"
+                  :key="tag"
+                  class="detail-source-tag"
+                >
+                  {{ tag }}
+                </span>
+              </div>
               <h3 class="detail-title">
                 <a v-if="documentDetail.url" :href="documentDetail.url" target="_blank" rel="noopener">
                   {{ documentDetail.title }}
@@ -307,6 +318,28 @@ const entityDetail = computed(() => {
 const documentDetail = computed(() => {
   if (graphStore.selectedType !== 'document') return null
   return graphStore.selectedElement as DocumentRead | null
+})
+
+const documentTags = computed(() => {
+  const doc = documentDetail.value
+  if (!doc) return []
+  const meta = doc.document_metadata || {}
+  const tags: string[] = []
+  const pushUnique = (val?: string | null) => {
+    const clean = (val || '').trim()
+    if (clean && clean.toLowerCase() !== 'newsletter' && !tags.includes(clean)) {
+      tags.push(clean)
+    }
+  }
+  if (meta.category) pushUnique(meta.category)
+  if (Array.isArray(meta.newsletter_sources)) {
+    for (const s of meta.newsletter_sources) pushUnique(s)
+  } else if (Array.isArray(meta.tags)) {
+    for (const t of meta.tags) pushUnique(t)
+  } else if (doc.metadata_keywords) {
+    for (const kw of doc.metadata_keywords.split(',')) pushUnique(kw)
+  }
+  return tags
 })
 
 const relatedBookmarks = computed(() => hubStore.relatedBookmarks || [])
@@ -574,6 +607,13 @@ defineExpose({
   margin-bottom: 0.75rem;
 }
 
+.detail-badges-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
 .detail-type-badge {
   font-size: 0.8em;
   font-weight: 600;
@@ -583,6 +623,16 @@ defineExpose({
   background: var(--p-primary-50, #f0fdf4);
   padding: 0.15rem 0.5rem;
   border-radius: 4px;
+}
+
+.detail-source-tag {
+  font-size: 0.72em;
+  font-weight: 600;
+  color: #3730a3;
+  background: #eef2ff;
+  border: 1px solid #c7d2fe;
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
 }
 
 .detail-title {

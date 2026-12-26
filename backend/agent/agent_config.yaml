@@ -11,6 +11,8 @@ defaults:
   research_thinking_level: "high"
   research_subagent_model: "hydrogen"
   research_subagent_thinking_level: "low"
+  newsletter_model: "neon"
+  newsletter_thinking_level: "high"
   summarizer_model: "flash-lite"
   fallback_model: "flash"
 

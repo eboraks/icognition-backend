@@ -1,0 +1,73 @@
+# Daily Newsletter Pipeline Configuration
+#
+# Edit senders, display tags, Gmail label, timezone, or chunking thresholds
+# here without modifying Python code (auto-reloaded on file change).
+
+gmail:
+  # Default Gmail label ID applied after processing (overridden by GMAIL_NEWSLETTERS_LABEL_ID env var)
+  newsletters_label_id: "Label_16"
+  # Base inbox filter combined with the sender clauses below
+  base_filter: "is:unread in:inbox"
+  # Only fetch unread newsletters from the last N days (set 0 to disable)
+  lookback_days: 2
+  # Safety cap on threads processed in a single run
+  max_threads_per_run: 25
+
+# Approved newsletter senders.
+# - `from`: exact Gmail `from:` filter token
+# - `label`: human-readable newsletter source tag attached to every Document generated from this sender
+senders:
+  - from: "tldrnewsletter.com"
+    label: "TLDR"
+  - from: "lspace@mail.beehiiv.com"
+    label: "Latent Space"
+  - from: "lspace@mail.latent.space"
+    label: "Latent Space"
+  - from: "stratechery.com"
+    label: "Stratechery"
+  - from: "chamath@mail.beehiiv.com"
+    label: "Chamath"
+  - from: "research@mail.socialcapital.com"
+    label: "Social Capital"
+  - from: "metatrends@substack.com"
+    label: "Metatrends"
+  - from: "decodingaimagazine@substack.com"
+    label: "Decoding AI"
+  - from: "hello@mail.langchain.com"
+    label: "LangChain"
+  - from: "isaac@readtangle.com"
+    label: "Tangle"
+  - from: "daily@groundnewsletter.com"
+    label: "Ground News"
+  - from: "blindspot@ground-news.com"
+    label: "Ground News Blindspot"
+  - from: "interactive.wsj.com"
+    label: "WSJ"
+  - from: "newsletter@timesofisrael.com"
+    label: "Times of Israel"
+  - from: "israelbrief@substack.com"
+    label: "Israel Brief"
+  - from: "askhavivanything@creator.patreon.com"
+    label: "Ask Haviv Anything"
+  - from: "hello@arkmedia.org"
+    label: "Ark Media"
+  - from: "no-reply@supportingcast.fm"
+    label: "Supporting Cast"
+  - from: "thefp.com"
+    label: "The Free Press"
+  - from: "bariweiss"
+    label: "The Free Press"
+
+pipeline:
+  # Report timezone (overridden by REPORT_TIMEZONE env var)
+  timezone: "America/New_York"
+  # If combined email text exceeds this character limit, split into chunks and merge
+  max_batch_chars: 180000
+  # Max characters kept from a single email thread before trimming boilerplate
+  max_chars_per_thread: 45000
+  # Smart Folder name (`Document.site_name`) grouping all daily newsletter items
+  smart_folder_name: "Newsletter"
+  # Generate vector embeddings for each created Document so chat RAG & library search find it immediately
+  generate_embeddings: true
+  # Run KG extraction on newsletter documents (only when KG_EXTRACTION_ENABLED is also true)
+  run_kg_extraction: false

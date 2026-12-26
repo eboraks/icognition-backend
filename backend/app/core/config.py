@@ -64,6 +64,17 @@ class Settings(BaseSettings):
 
     # Tavily Search (research agent)
     TAVILY_API_KEY: Optional[str] = os.getenv("TAVILY_API_KEY")
+
+    # Daily Newsletter Pipeline (Gmail OAuth + Cloud Scheduler)
+    GMAIL_CLIENT_ID: Optional[str] = os.getenv("GMAIL_CLIENT_ID")
+    GMAIL_CLIENT_SECRET: Optional[str] = os.getenv("GMAIL_CLIENT_SECRET")
+    GMAIL_REFRESH_TOKEN: Optional[str] = os.getenv("GMAIL_REFRESH_TOKEN")
+    GMAIL_NEWSLETTERS_LABEL_ID: str = os.getenv("GMAIL_NEWSLETTERS_LABEL_ID", "Label_16")
+    REPORT_TIMEZONE: str = os.getenv("REPORT_TIMEZONE", "America/New_York")
+    NEWSLETTER_USER_ID: Optional[str] = os.getenv("NEWSLETTER_USER_ID")
+    NEWSLETTER_JOB_SECRET: Optional[str] = os.getenv("NEWSLETTER_JOB_SECRET")
+    NEWSLETTER_OIDC_AUDIENCE: Optional[str] = os.getenv("NEWSLETTER_OIDC_AUDIENCE")
+    NEWSLETTER_SCHEDULER_SA_EMAIL: Optional[str] = os.getenv("NEWSLETTER_SCHEDULER_SA_EMAIL")
     
     # Google Cloud Storage Configuration
     GCS_BUCKET_NAME: Optional[str] = os.getenv("GCS_BUCKET_NAME")

@@ -117,7 +117,12 @@
           :class="{ active: activeSource === source.site_name }"
           @click="selectSource(source.site_name)"
         >
+          <i
+            v-if="source.site_name === 'Newsletter'"
+            class="pi pi-envelope source-icon"
+          />
           <img
+            v-else
             :src="faviconUrl(source.site_name)"
             :alt="source.site_name"
             class="source-favicon"

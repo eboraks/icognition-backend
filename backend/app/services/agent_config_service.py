@@ -79,6 +79,8 @@ class DefaultsConfig:
     research_thinking_level: str = "high"
     research_subagent_model: str = "hydrogen"
     research_subagent_thinking_level: str = "low"
+    newsletter_model: str = "neon"
+    newsletter_thinking_level: str = "high"
     summarizer_model: str = "flash-lite"
     fallback_model: str = "flash"
 
@@ -154,6 +156,8 @@ def _parse_config(raw: Dict[str, Any]) -> AgentAppConfig:
         research_thinking_level=str(defaults_raw.get("research_thinking_level", "high")),
         research_subagent_model=str(defaults_raw.get("research_subagent_model", "hydrogen")),
         research_subagent_thinking_level=str(defaults_raw.get("research_subagent_thinking_level", "low")),
+        newsletter_model=str(defaults_raw.get("newsletter_model", "neon")),
+        newsletter_thinking_level=str(defaults_raw.get("newsletter_thinking_level", "high")),
         summarizer_model=str(defaults_raw.get("summarizer_model", "flash-lite")),
         fallback_model=str(defaults_raw.get("fallback_model", "flash")),
     )
@@ -270,6 +274,10 @@ def build_chat_model(
         "research_subagent": (
             cfg.defaults.research_subagent_model,
             cfg.defaults.research_subagent_thinking_level,
+        ),
+        "newsletter": (
+            cfg.defaults.newsletter_model,
+            cfg.defaults.newsletter_thinking_level,
         ),
         "summarizer": (cfg.defaults.summarizer_model, None),
         "fallback": (cfg.defaults.fallback_model, None),

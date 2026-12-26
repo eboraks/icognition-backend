@@ -326,9 +326,10 @@ class GraphService:
     # ------------------------------------------------------------------
 
     async def get_document(self, document_id: int) -> Optional[dict]:
-        """Fetch document detail including ai_markdown_content."""
+        """Fetch document detail including ai_markdown_content and tags/metadata."""
         sql = text("""
-            SELECT id, title, url, ai_markdown_content
+            SELECT id, title, url, source_type, content_type, site_name,
+                   metadata_keywords, document_metadata, ai_markdown_content
             FROM document
             WHERE id = :document_id
         """)
@@ -352,6 +353,11 @@ class GraphService:
             "id": row["id"],
             "title": row["title"],
             "url": row["url"],
+            "source_type": row["source_type"],
+            "content_type": row["content_type"],
+            "site_name": row["site_name"],
+            "metadata_keywords": row["metadata_keywords"],
+            "document_metadata": row["document_metadata"],
             "ai_markdown_content": row["ai_markdown_content"],
             "entities": entities,
         }
