@@ -452,3 +452,26 @@ async def test_resolve_owner_user_matches_gmail_profile_email(monkeypatch):
     assert uid == "HqAXhad3jrUWmPibnMf1xZczNIq2"
     fake_gmail.get_profile_email.assert_awaited_once()
     assert any("lower(users.email)" in s.lower() for s in captured_sql)
+
+
+@pytest.mark.asyncio
+async def test_verify_newsletter_job_caller_accepts_firebase_bearer_token(monkeypatch):
+    from app.api.routes import newsletter as nl_route
+
+    monkeypatch.setattr(nl_route, "_verify_google_oidc_token", AsyncMock(return_value=None))
+    mock_verify = AsyncMock(
+        return_value={"uid": "HqAXhad3jrUWmPibnMf1xZczNIq2", "email": "eboraks@gmail.com"}
+    )
+    monkeypatch.setattr(nl_route.firebase_auth, "verify_id_token", mock_verify)
+
+    caller = await nl_route.verify_newsletter_job_caller(
+        request=None,
+        authorization="Bearer fake-firebase-id-token",
+        x_newsletter_job_secret=None,
+    )
+    assert caller == {
+        "auth_type": "firebase",
+        "user_id": "HqAXhad3jrUWmPibnMf1xZczNIq2",
+        "email": "eboraks@gmail.com",
+    }
+    mock_verify.assert_awaited_once_with("fake-firebase-id-token")

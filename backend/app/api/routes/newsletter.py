@@ -94,15 +94,15 @@ async def verify_newsletter_job_caller(
                 }
 
             try:
-                fb_user = await firebase_auth.verify_token(token)
+                fb_user = await firebase_auth.verify_id_token(token)
                 if fb_user and fb_user.get("uid"):
                     return {
                         "auth_type": "firebase",
                         "user_id": fb_user["uid"],
                         "email": fb_user.get("email"),
                     }
-            except Exception:
-                pass
+            except Exception as fb_err:
+                logger.warning("Firebase Bearer token verification failed for newsletter job: %s", fb_err)
 
     # 3. Local no-auth development mode
     if settings.DISABLE_AUTH:
