@@ -29,6 +29,11 @@ struct LibraryView: View {
     @State private var showingChats = false
     @State private var entityTree: EntityTreeResponse?
     @State private var selectedEntityIds: Set<Int> = []
+    @State private var showNewslettersOnly = false
+
+    private var newsletterCount: Int {
+        documents.filter { $0.isNewsletter }.count
+    }
 
     /// Local articles not yet pushed to the backend (Unsynced).
     private var unsyncedCount: Int {
@@ -70,6 +75,25 @@ struct LibraryView: View {
                             Rectangle()
                                 .fill(selectedEntityIds.isEmpty ? Color.clear : Color.blue)
                                 .frame(height: 2)
+                        }
+                    }
+
+                    if newsletterCount > 0 {
+                        Button(action: {
+                            showNewslettersOnly.toggle()
+                        }) {
+                            HStack(spacing: 4) {
+                                Image(systemName: "envelope.fill")
+                                    .font(.caption2)
+                                Text("Newsletters (\(newsletterCount))")
+                                    .font(.caption)
+                                    .fontWeight(.medium)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(showNewslettersOnly ? Color.indigo : Color(.secondarySystemBackground))
+                            .foregroundColor(showNewslettersOnly ? .white : .indigo)
+                            .clipShape(Capsule())
                         }
                     }
 
@@ -137,6 +161,7 @@ struct LibraryView: View {
                 DocumentDetailView(article: article)
             }
             .onAppear {
+                loadLocalCacheImmediately()
                 Task {
                     await refreshLibrary()
                     await fetchEntityTree()
@@ -153,6 +178,9 @@ struct LibraryView: View {
                 filterArticles()
             }
             .onChange(of: selectedEntityIds) { _ in
+                filterArticles()
+            }
+            .onChange(of: showNewslettersOnly) { _ in
                 filterArticles()
             }
         }
@@ -229,29 +257,70 @@ struct LibraryView: View {
     
     // MARK: - Helper Methods
     
-    /// Offline-first refresh: Core Data is always shown; the backend is merged
-    /// on top only when reachable. Works fully offline (shows local captures).
+    /// Hydrate backend articles & entity tree from on-device cache immediately on appear
+    /// so the library is usable with zero delay, including when completely offline.
+    private func loadLocalCacheImmediately() {
+        let cachedArticles = LocalCacheStore.shared.loadBackendArticles()
+        if !cachedArticles.isEmpty {
+            backendDocuments = cachedArticles
+        }
+        if entityTree == nil, let cachedTree = LocalCacheStore.shared.loadEntityTree() {
+            entityTree = cachedTree
+        }
+        rebuildAndFilter()
+    }
+
+    /// Offline-first refresh: Core Data + on-device cached backend articles are always
+    /// shown immediately; fresh backend data merges on top and persists locally when online.
     private func refreshLibrary() async {
-        // 1. Local Core Data is the source of truth — always load it first.
+        // 1. Local Core Data + local disk cache are always loaded first.
         contentManager.loadArticles()
+        let cachedBackend = LocalCacheStore.shared.loadBackendArticles()
+        await MainActor.run {
+            if self.backendDocuments.isEmpty && !cachedBackend.isEmpty {
+                self.backendDocuments = cachedBackend
+            }
+            self.rebuildAndFilter()
+        }
 
         // 2. Probe connectivity; only pull the backend when it's reachable.
         let (online, _) = await NetworkConnectivityTest.shared.testCurrentBackend()
         await MainActor.run { self.isOnline = online }
 
         guard online else {
-            AppLogger.ui("LibraryView: offline — showing local Core Data only", level: .info)
+            AppLogger.ui("LibraryView: offline — showing local Core Data + \(backendDocuments.count) cached backend articles", level: .info)
             await MainActor.run { rebuildAndFilter() }
             return
         }
 
-        await MainActor.run { isLoading = true }
-        let fetched = await DocumentsAPIService.shared.fetchAllDocuments()
+        // Only show blocking spinner when nothing is cached yet
         await MainActor.run {
-            self.backendDocuments = fetched.map { DocumentsAPIService.shared.convertToArticleData($0) }
-            AppLogger.ui("LibraryView: fetched \(self.backendDocuments.count) backend docs; \(contentManager.articles.count) local", level: .info)
-            isLoading = false
-            rebuildAndFilter()
+            if self.documents.isEmpty {
+                self.isLoading = true
+            }
+        }
+
+        if let fetched = await DocumentsAPIService.shared.fetchAllDocumentsResult() {
+            let converted = fetched.map { DocumentsAPIService.shared.convertToArticleData($0) }
+            LocalCacheStore.shared.saveBackendArticles(converted)
+            // Read back merged snapshot (preserves any richer per-doc AI markdown)
+            let persisted = LocalCacheStore.shared.loadBackendArticles()
+            await MainActor.run {
+                self.backendDocuments = persisted.isEmpty ? converted : persisted
+                AppLogger.ui("LibraryView: fetched & saved \(self.backendDocuments.count) backend docs locally; \(contentManager.articles.count) local captures", level: .info)
+                self.isLoading = false
+                self.rebuildAndFilter()
+            }
+
+            // Also keep recent chat sessions & messages synced locally for offline reading
+            Task.detached(priority: .utility) {
+                await ChatStore.syncChatsToLocalCache()
+            }
+        } else {
+            await MainActor.run {
+                self.isLoading = false
+                self.rebuildAndFilter()
+            }
         }
     }
 
@@ -283,9 +352,10 @@ struct LibraryView: View {
         AppLogger.ui("LibraryView: manual sync finished", level: .info)
     }
     
-    /// Fetch entity tree from backend for filtering
+    /// Fetch entity tree from backend for filtering and persist locally
     private func fetchEntityTree() async {
         if let treeResponse = await EntityTreeAPIService.shared.fetchEntityTree() {
+            LocalCacheStore.shared.saveEntityTree(treeResponse)
             await MainActor.run {
                 self.entityTree = treeResponse
             }
@@ -294,11 +364,16 @@ struct LibraryView: View {
     
     private func filterArticles() {
         var filtered = documents
-        
+
+        if showNewslettersOnly {
+            filtered = filtered.filter { $0.isNewsletter }
+        }
+
         if !searchText.isEmpty {
             filtered = filtered.filter { article in
                 article.title.localizedCaseInsensitiveContains(searchText) ||
-                article.domain.localizedCaseInsensitiveContains(searchText)
+                article.domain.localizedCaseInsensitiveContains(searchText) ||
+                article.displayTags.contains(where: { $0.localizedCaseInsensitiveContains(searchText) })
             }
         }
         
@@ -347,7 +422,9 @@ struct LibraryView: View {
     }
     
     private func deleteArticleAsync(_ article: ArticleData) async {
+        LocalCacheStore.shared.removeCachedArticle(url: article.url)
         await MainActor.run {
+            backendDocuments.removeAll { URLCanonical.clean($0.url) == URLCanonical.clean(article.url) }
             documents.removeAll { $0.url == article.url }
             filterArticles()
         }
@@ -359,17 +436,17 @@ struct LibraryView: View {
 struct ArticleCardView: View {
     let article: ArticleData
     let onTap: () -> Void
-    
+
     var body: some View {
         Button(action: onTap) {
             HStack(alignment: .top, spacing: 12) {
                 // Icon
-                Image(systemName: "globe")
-                    .font(.system(size: 20))
-                    .foregroundColor(.secondary)
+                Image(systemName: article.isNewsletter ? "envelope.fill" : "globe")
+                    .font(.system(size: 18))
+                    .foregroundColor(article.isNewsletter ? .indigo : .secondary)
                     .frame(width: 24, height: 24)
                     .padding(.top, 2)
-                
+
                 // Content
                 VStack(alignment: .leading, spacing: 6) {
                     Text(article.title)
@@ -377,26 +454,56 @@ struct ArticleCardView: View {
                         .fontWeight(.semibold)
                         .lineLimit(2)
                         .foregroundColor(.primary)
-                    
+
+                    if article.isNewsletter || !article.displayTags.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                if article.isNewsletter {
+                                    Text("Newsletter")
+                                        .font(.caption2)
+                                        .fontWeight(.semibold)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(Color.indigo.opacity(0.12))
+                                        .foregroundColor(.indigo)
+                                        .clipShape(Capsule())
+                                }
+                                ForEach(article.displayTags, id: \.self) { tag in
+                                    Text(tag)
+                                        .font(.caption2)
+                                        .fontWeight(.medium)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(Color(.secondarySystemBackground))
+                                        .foregroundColor(.secondary)
+                                        .clipShape(Capsule())
+                                }
+                            }
+                        }
+                    }
+
+                    if let desc = article.metadata?.description, !desc.isEmpty {
+                        Text(desc)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .lineLimit(2)
+                    }
+
                     HStack(spacing: 6) {
-                        Text("With Three Big Election Victories") // Placeholder/Subtitle
-                            .font(.subheadline)
+                        Text(article.domain)
+                            .font(.caption)
+                            .fontWeight(.medium)
                             .foregroundColor(.blue)
                             .lineLimit(1)
-                        
-                        Image(systemName: "arrow.up.forward.square")
+
+                        Text("•")
                             .font(.caption)
-                            .foregroundColor(.blue)
-                        
-                        Text(article.domain)
+                            .foregroundColor(.secondary)
+
+                        Text(article.savedAt, formatter: dateFormatter)
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
-                    
-                    Text(article.domain) // Source name
-                        .font(.caption)
-                        .fontWeight(.medium)
-                        .foregroundColor(.blue)
                 }
             }
             .padding()
@@ -410,7 +517,7 @@ struct ArticleCardView: View {
         }
         .buttonStyle(PlainButtonStyle())
     }
-    
+
     private var dateFormatter: DateFormatter {
         let formatter = DateFormatter()
         formatter.dateStyle = .short

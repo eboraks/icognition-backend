@@ -14,6 +14,13 @@ class ChatAPIService {
     
     private init() {}
     
+    // MARK: - Agent & Model Config
+
+    func fetchChatConfig() async throws -> ChatAgentConfig {
+        let (data, _) = try await client.get(endpoint: "/api/v1/chat/config", requiresAuth: false)
+        return try JSONDecoder().decode(ChatAgentConfig.self, from: data)
+    }
+
     // MARK: - Sessions
     
     func fetchSessions() async throws -> [ICChatSession] {

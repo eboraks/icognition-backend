@@ -1,22 +1,29 @@
 # Daily Newsletter Pipeline Configuration
 #
-# Edit senders, display tags, Gmail label, timezone, or chunking thresholds
-# here without modifying Python code (auto-reloaded on file change).
+# Edit Gmail label, lookback window, optional display-name aliases, timezone, or
+# chunking thresholds here without modifying Python code (auto-reloaded on file change).
 
 gmail:
-  # Default Gmail label ID applied after processing (overridden by GMAIL_NEWSLETTERS_LABEL_ID env var)
+  # Gmail label name searched for unread newsletters.
+  # Create Gmail filter rules to apply this label to any newsletter of interest —
+  # no hardcoded sender addresses required.
+  newsletters_label_name: "Newsletters"
+  # Optional Gmail label ID applied after processing (overridden by GMAIL_NEWSLETTERS_LABEL_ID env var;
+  # automatically resolved from `newsletters_label_name` if unset or not found)
   newsletters_label_id: "Label_16"
-  # Base inbox filter combined with the sender clauses below
-  base_filter: "is:unread in:inbox"
+  # Base Gmail search filter combined with `label:<newsletters_label_name>`.
+  # Intentionally omits `in:inbox` so Gmail rules that "Skip the Inbox (Archive it)" are still found.
+  base_filter: "is:unread"
   # Only fetch unread newsletters from the last N days (set 0 to disable)
   lookback_days: 2
   # Safety cap on threads processed in a single run
   max_threads_per_run: 25
 
-# Approved newsletter senders.
-# - `from`: exact Gmail `from:` filter token
-# - `label`: human-readable newsletter source tag attached to every Document generated from this sender
-senders:
+# Optional display-name overrides for newsletter source tags on created Documents.
+# NOTE: These do NOT restrict which emails are fetched — every unread email with
+# the Gmail label above is processed. Any sender not listed here automatically
+# uses its clean `From:` display name (or domain name) as its tag.
+sender_labels:
   - from: "tldrnewsletter.com"
     label: "TLDR"
   - from: "lspace@mail.beehiiv.com"

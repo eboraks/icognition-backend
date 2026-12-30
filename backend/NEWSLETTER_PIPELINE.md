@@ -5,7 +5,8 @@ Automated daily pipeline integrated into `icognition-api` that fetches unread ne
 ---
 
 ## Configuration Files (No Code Changes Needed)
-- **Senders, display tags, Gmail label, timezone, chunking:** [agent/newsletter_config.yaml](agent/newsletter_config.yaml)
+- **Gmail label (`Newsletters`), lookback window, optional display tags, timezone, chunking:** [agent/newsletter_config.yaml](agent/newsletter_config.yaml)
+  - The pipeline searches Gmail for `label:Newsletters is:unread newer_than:2d` (so you simply create Gmail filter rules applying the **Newsletters** label—with or without "Skip the Inbox"—instead of hardcoding sender email addresses).
 - **Summarization & merge prompts:** [agent/prompts/newsletter.yaml](agent/prompts/newsletter.yaml)
 - **Gemini model & thinking level (`newsletter_model: neon`, `newsletter_thinking_level: high`):** [agent/agent_config.yaml](agent/agent_config.yaml)
 

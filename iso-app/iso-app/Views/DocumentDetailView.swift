@@ -124,8 +124,35 @@ struct DocumentDetailView: View {
                 .lineLimit(2)
                 .multilineTextAlignment(.leading)
 
+            if article.isNewsletter || !article.displayTags.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        if article.isNewsletter {
+                            Label("Newsletter", systemImage: "envelope.fill")
+                                .font(.caption2)
+                                .fontWeight(.semibold)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Color.indigo.opacity(0.12))
+                                .foregroundColor(.indigo)
+                                .clipShape(Capsule())
+                        }
+                        ForEach(article.displayTags, id: \.self) { tag in
+                            Text(tag)
+                                .font(.caption2)
+                                .fontWeight(.medium)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Color(.secondarySystemBackground))
+                                .foregroundColor(.secondary)
+                                .clipShape(Capsule())
+                        }
+                    }
+                }
+            }
+
             HStack(spacing: 6) {
-                Image(systemName: "newspaper")
+                Image(systemName: article.isNewsletter ? "envelope" : "newspaper")
                     .foregroundColor(.secondary)
                     .font(.caption2)
 
@@ -201,10 +228,18 @@ struct DocumentDetailView: View {
                                     .foregroundColor(.blue)
                             }
 
-                            MarkdownText(markdown: markdown)
-                                .padding()
-                                .background(Color(.systemGray6))
-                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            MarkdownText(markdown: markdown) { selected in
+                                chatStore.addSelectionToChat(selected)
+                                selectedTab = .chat
+                                if activeChatSession == nil && !chatStore.isLoading {
+                                    Task {
+                                        await startChat()
+                                    }
+                                }
+                            }
+                            .padding()
+                            .background(Color(.systemGray6))
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
                     }
 
@@ -324,12 +359,16 @@ struct DocumentDetailView: View {
         isLoading = true
         
         // Fetch fresh document from backend using document ID
-        if let documentId = article.backendDocumentId {
+        if let documentId = await effectiveDocumentId() {
             AppLogger.ui("Refreshing document content for document: \(documentId)", level: .info)
             
             if let documentData = await DocumentAPIService.shared.fetchDocument(documentId: documentId) {
+                if let md = documentData.aiMarkdownContent,
+                   !md.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    LocalCacheStore.shared.saveArticleMarkdown(documentId: documentId, markdown: md)
+                }
                 await updateArticleWithAIContent(markdownContent: documentData.aiMarkdownContent)
-                AppLogger.ui("Successfully refreshed AI insights", level: .info)
+                AppLogger.ui("Successfully refreshed & cached AI insights", level: .info)
             } else {
                 AppLogger.ui("Failed to fetch fresh document data", level: .error)
                 errorMessage = "Failed to refresh document content. Please try again."
@@ -344,23 +383,48 @@ struct DocumentDetailView: View {
         isLoading = false
     }
     
-    /// Loads this document's AI insights. The page's own HTML is no longer
-    /// read here — the Source tab is gone, and holding a ~1 MB raw-HTML string
-    /// per open bought nothing.
+    /// Offline-first load of this document's AI insights: displays locally cached
+    /// markdown immediately when available, then silently refreshes from the backend
+    /// and updates the on-device cache.
     private func loadArticleContent() async {
         AppLogger.ui("Loading AI insights (documentId: \(article.backendDocumentId ?? "nil"))", level: .info)
 
-        isLoading = true
         errorMessage = nil
 
-        // Resolve a missing backend document id (bookmark exists but id wasn't saved
-        // locally). This unblocks AI insights + chat and self-heals the record.
+        // 1. Show locally saved AI markdown immediately (zero wait / works offline)
+        let localDocId = article.backendDocumentId ?? resolvedDocumentId
+        let cachedLocalMarkdown: String? = {
+            if let docId = localDocId,
+               let diskMD = LocalCacheStore.shared.loadArticleMarkdown(documentId: docId) {
+                return diskMD
+            }
+            if let inlineMD = article.aiMarkdownContent,
+               !inlineMD.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return inlineMD
+            }
+            return nil
+        }()
+
+        if let cachedLocalMarkdown {
+            await updateArticleWithAIContent(markdownContent: cachedLocalMarkdown)
+            await MainActor.run { self.isLoading = false }
+        } else {
+            await MainActor.run { self.isLoading = true }
+        }
+
+        // 2. Refresh from backend when reachable and persist locally
         let documentId = await effectiveDocumentId()
 
         if let documentId,
            let documentData = await DocumentAPIService.shared.fetchDocument(documentId: documentId) {
-            await updateArticleWithAIContent(markdownContent: documentData.aiMarkdownContent)
-        } else {
+            if let freshMD = documentData.aiMarkdownContent,
+               !freshMD.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                LocalCacheStore.shared.saveArticleMarkdown(documentId: documentId, markdown: freshMD)
+                await updateArticleWithAIContent(markdownContent: freshMD)
+            } else if cachedLocalMarkdown == nil {
+                await updateArticleWithAIContent(markdownContent: documentData.aiMarkdownContent)
+            }
+        } else if cachedLocalMarkdown == nil {
             // Offline, unsynced, or the fetch failed — fall back to whatever
             // insights were stored locally.
             AppLogger.ui("Using locally stored AI insights", level: .info)

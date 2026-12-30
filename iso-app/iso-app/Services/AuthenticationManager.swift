@@ -190,6 +190,9 @@ class AuthenticationManager: ObservableObject {
     
     func signOut() {
         do {
+            // Clear locally cached backend articles & chats so switching accounts stays isolated
+            LocalCacheStore.shared.clearAllEnvironments()
+
             // Sign out from Firebase
             try Auth.auth().signOut()
             

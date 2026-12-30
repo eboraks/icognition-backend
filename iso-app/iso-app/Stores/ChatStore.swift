@@ -16,26 +16,163 @@ class ChatStore: ObservableObject {
     @Published var isLoading = false
     @Published var streamingContent = ""
     @Published var isStreaming = false
-    
+    @Published var statusText: String?
+
+    // Quoted passage selected from an article or chat answer to include in the next message
+    @Published var quotedText: String?
+    @Published var composerFocusTrigger = UUID()
+
+    // YAML-driven model & thinking level selection (hydrated from GET /api/v1/chat/config)
+    @Published var chatConfig: ChatAgentConfig = .fallback
+    @Published var selectedModel: String
+    @Published var selectedThinkingLevel: String
+
+    private static let modelDefaultsKey = "icog_chat_model"
+    private static let thinkingDefaultsKey = "icog_chat_thinking_level"
+    private static var isSyncingChatsInBackground = false
+    private var configLoaded = false
+
     private let apiService = ChatAPIService.shared
     private let messageService = ChatMessageService.shared
+    private let localCache = LocalCacheStore.shared
+
+    init() {
+        let storedModel = UserDefaults.standard.string(forKey: Self.modelDefaultsKey)
+        let storedThinking = UserDefaults.standard.string(forKey: Self.thinkingDefaultsKey)
+        self.selectedModel = storedModel ?? ChatAgentConfig.fallback.defaultModel
+        self.selectedThinkingLevel = storedThinking ?? ChatAgentConfig.fallback.defaultThinkingLevel ?? "medium"
+        // Hydrate chat sessions from on-device cache immediately (offline-first)
+        self.sessions = LocalCacheStore.shared.loadChatSessions()
+    }
+
+    var currentModelOption: ChatModelOption? {
+        chatConfig.models.first(where: { $0.id == selectedModel }) ?? chatConfig.models.first
+    }
+
+    var availableThinkingLevels: [String] {
+        currentModelOption?.thinkingLevels ?? []
+    }
+
+    func loadChatConfig(force: Bool = false) async {
+        if configLoaded && !force { return }
+        do {
+            let fetched = try await apiService.fetchChatConfig()
+            if !fetched.models.isEmpty {
+                chatConfig = fetched
+                configLoaded = true
+
+                if !fetched.models.contains(where: { $0.id == selectedModel }) {
+                    selectedModel = fetched.defaultModel
+                    UserDefaults.standard.set(selectedModel, forKey: Self.modelDefaultsKey)
+                }
+
+                let allowed = availableThinkingLevels
+                if !allowed.isEmpty && !allowed.contains(selectedThinkingLevel) {
+                    let next = (selectedModel == fetched.defaultModel ? fetched.defaultThinkingLevel : nil)
+                        ?? currentModelOption?.defaultThinkingLevel
+                        ?? allowed.first
+                        ?? ""
+                    selectedThinkingLevel = next
+                    UserDefaults.standard.set(next, forKey: Self.thinkingDefaultsKey)
+                }
+            }
+        } catch {
+            print("⚠️ ChatStore: Failed to load /api/v1/chat/config, using fallback: \(error)")
+        }
+    }
+
+    func setSelectedModel(_ modelId: String) {
+        selectedModel = modelId
+        UserDefaults.standard.set(modelId, forKey: Self.modelDefaultsKey)
+        let allowed = availableThinkingLevels
+        if !allowed.contains(selectedThinkingLevel) {
+            let next = currentModelOption?.defaultThinkingLevel ?? allowed.first ?? ""
+            selectedThinkingLevel = next
+            UserDefaults.standard.set(next, forKey: Self.thinkingDefaultsKey)
+        }
+    }
+
+    func setSelectedThinkingLevel(_ level: String) {
+        selectedThinkingLevel = level
+        UserDefaults.standard.set(level, forKey: Self.thinkingDefaultsKey)
+    }
+
+    func addSelectionToChat(_ text: String) {
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+        quotedText = cleaned
+        composerFocusTrigger = UUID()
+    }
+
+    func clearQuotedText() {
+        quotedText = nil
+    }
     
     // MARK: - Sessions
     
     func loadSessions() async {
-        isLoading = true
-        defer { isLoading = false }
+        // Hydrate from disk first so sessions appear immediately & survive offline mode
+        if sessions.isEmpty {
+            sessions = localCache.loadChatSessions()
+        }
+        let showSpinner = sessions.isEmpty
+        if showSpinner { isLoading = true }
+        defer { if showSpinner { isLoading = false } }
         
         do {
             let fetchedSessions = try await apiService.fetchSessions()
             // Sort by most recent first (updatedAt descending)
-            sessions = fetchedSessions.sorted { $0.updatedAt > $1.updatedAt }
+            let sorted = fetchedSessions.sorted { $0.updatedAt > $1.updatedAt }
+            sessions = sorted
+            localCache.saveChatSessions(sorted)
+
+            // Pre-cache message histories for recently updated sessions in the background
+            Task.detached(priority: .utility) {
+                await Self.cacheRecentSessionMessages(sessions: Array(sorted.prefix(15)))
+            }
         } catch {
-            print("Error loading sessions: \(error)")
+            print("Error loading sessions (using local cache): \(error)")
             if let decodingError = error as? DecodingError {
                 print("Decoding error details: \(decodingError)")
             }
-            // Keep existing sessions if fetch fails
+            // Keep locally cached sessions if fetch fails
+        }
+    }
+
+    /// Background helper that pulls chat sessions and recent messages to on-device
+    /// storage so chats created on web/Chrome extension are available offline too.
+    static func syncChatsToLocalCache() async {
+        guard !isSyncingChatsInBackground else { return }
+        isSyncingChatsInBackground = true
+        defer { isSyncingChatsInBackground = false }
+
+        do {
+            let fetched = try await ChatAPIService.shared.fetchSessions()
+            let sorted = fetched.sorted { $0.updatedAt > $1.updatedAt }
+            LocalCacheStore.shared.saveChatSessions(sorted)
+            await cacheRecentSessionMessages(sessions: Array(sorted.prefix(15)))
+        } catch {
+            print("Background chat cache sync skipped: \(error.localizedDescription)")
+        }
+    }
+
+    /// Downloads messages only for sessions not yet cached or updated since last cache write.
+    private static func cacheRecentSessionMessages(sessions: [ICChatSession]) async {
+        let cache = LocalCacheStore.shared
+        let api = ChatAPIService.shared
+
+        for session in sessions {
+            if let cachedAt = cache.cachedMessagesModifiedAt(sessionId: session.id),
+               cachedAt >= session.updatedAt {
+                continue
+            }
+            do {
+                let msgs = try await api.fetchMessages(sessionId: session.id)
+                cache.saveChatMessages(msgs, forSessionId: session.id)
+            } catch {
+                // Stop early on connectivity/auth failures rather than hammering backend
+                break
+            }
         }
     }
     
@@ -46,6 +183,7 @@ class ChatStore: ObservableObject {
         do {
             let session = try await apiService.createSession(title: title, scopeType: scopeType, scopeId: scopeId)
             sessions.insert(session, at: 0)
+            localCache.upsertChatSession(session)
             activeSession = session
             messages = []
         } catch {
@@ -63,6 +201,7 @@ class ChatStore: ObservableObject {
         
         do {
             let session = try await apiService.createSession(title: defaultTitle, scopeType: scopeType, scopeId: scopeId)
+            localCache.upsertChatSession(session)
             // Reload sessions to get the updated list with proper sorting
             await loadSessions()
             activeSession = session
@@ -78,6 +217,7 @@ class ChatStore: ObservableObject {
         do {
             try await apiService.deleteSession(id: session.id)
             sessions.removeAll { $0.id == session.id }
+            localCache.deleteChatSession(id: session.id)
             if activeSession?.id == session.id {
                 activeSession = nil
                 messages = []
@@ -95,6 +235,7 @@ class ChatStore: ObservableObject {
             if let index = sessions.firstIndex(where: { $0.id == session.id }) {
                 sessions[index] = updatedSession
             }
+            localCache.upsertChatSession(updatedSession)
             
             // Update active session if it's the one being renamed
             if activeSession?.id == session.id {
@@ -106,25 +247,29 @@ class ChatStore: ObservableObject {
     }
     
     func getOrCreateSession(scopeType: ChatScopeType, scopeId: Int?, title: String) async -> ICChatSession? {
-        isLoading = true
-        defer { isLoading = false }
-        
-        // First, check if we already have this session loaded
+        // First, check already-loaded or on-device cached sessions (works offline!)
+        if sessions.isEmpty {
+            sessions = localCache.loadChatSessions()
+        }
         if let existingSession = sessions.first(where: { $0.scopeType == scopeType && $0.scopeId == scopeId }) {
             return existingSession
         }
+
+        isLoading = true
+        defer { isLoading = false }
         
-        // If not, fetch all sessions and check (or implement a filtered fetch on backend)
+        // Refresh from backend and check again
         await loadSessions()
         
         if let existingSession = sessions.first(where: { $0.scopeType == scopeType && $0.scopeId == scopeId }) {
             return existingSession
         }
         
-        // Create new session
+        // Create new session on backend
         do {
             let session = try await apiService.createSession(title: title, scopeType: scopeType, scopeId: scopeId)
             sessions.insert(session, at: 0)
+            localCache.upsertChatSession(session)
             return session
         } catch {
             print("Error creating session: \(error)")
@@ -155,6 +300,8 @@ class ChatStore: ObservableObject {
         activeSession = session
         
         if shouldReload {
+            // Show locally cached messages right away before hitting network
+            messages = localCache.loadChatMessages(sessionId: session.id)
             await loadMessages(for: session.id)
         }
     }
@@ -162,13 +309,25 @@ class ChatStore: ObservableObject {
     // MARK: - Messages
     
     func loadMessages(for sessionId: Int) async {
-        isLoading = true
-        defer { isLoading = false }
+        // 1. Display locally cached messages immediately (works offline with zero delay)
+        let cached = localCache.loadChatMessages(sessionId: sessionId)
+        if !cached.isEmpty && (messages.isEmpty || activeSession?.id == sessionId) {
+            messages = cached
+        }
+
+        let showSpinner = messages.isEmpty
+        if showSpinner { isLoading = true }
+        defer { if showSpinner { isLoading = false } }
         
+        // 2. Refresh from backend and persist locally
         do {
-            messages = try await apiService.fetchMessages(sessionId: sessionId)
+            let fetched = try await apiService.fetchMessages(sessionId: sessionId)
+            if activeSession == nil || activeSession?.id == sessionId {
+                messages = fetched
+            }
+            localCache.saveChatMessages(fetched, forSessionId: sessionId)
         } catch {
-            print("Error loading messages: \(error)")
+            print("Error loading messages (keeping local cache): \(error)")
         }
     }
     
@@ -186,6 +345,7 @@ class ChatStore: ObservableObject {
         do {
             let userMessage = try await messageService.sendMessage(sessionId: session.id, content: content)
             messages.append(userMessage)
+            localCache.saveChatMessages(messages, forSessionId: session.id)
 
             // Start streaming response
             startStreamingResponse(sessionId: session.id, messageId: userMessage.id, skill: skill)
@@ -221,47 +381,64 @@ class ChatStore: ObservableObject {
         Task { @MainActor in
             isStreaming = true
             streamingContent = ""
-            
-            // Add a temporary placeholder message for the streaming content
+            statusText = nil
+
             let tempMessage = ICChatMessage(
-                id: -1, // Temporary ID
+                id: -1,
                 sessionId: sessionId,
                 role: .assistant,
                 content: "",
                 createdAt: Date()
             )
             messages.append(tempMessage)
-            
-            print("🔵 Starting SSE stream for session \(sessionId), message \(messageId)")
+
+            print("🔵 Starting SSE stream for session \(sessionId), message \(messageId), model=\(selectedModel), thinking=\(selectedThinkingLevel)")
         }
-        
+
+        let activeModel = selectedModel.isEmpty ? nil : selectedModel
+        let activeThinking = selectedThinkingLevel.isEmpty ? nil : selectedThinkingLevel
+
         messageService.streamResponse(
             sessionId: sessionId,
             messageId: messageId,
             skill: skill,
+            model: activeModel,
+            thinkingLevel: activeThinking,
             onChunk: { [weak self] content in
                 Task { @MainActor in
                     guard let self = self else { return }
-                    print("🟢 Received chunk: \(content.prefix(50))...")
+                    self.statusText = nil
                     self.streamingContent += content
-                    
-                    // Update the temporary message with accumulated content
-                    if let lastIndex = self.messages.lastIndex(where: { $0.id == -1 }) {
-                        self.messages[lastIndex] = ICChatMessage(
-                            id: -1,
-                            sessionId: sessionId,
-                            role: .assistant,
-                            content: self.streamingContent,
-                            createdAt: Date()
-                        )
-                    }
+                    self.updateStreamingPlaceholder(sessionId: sessionId, content: self.streamingContent)
+                }
+            },
+            onContent: { [weak self] content in
+                Task { @MainActor in
+                    guard let self = self else { return }
+                    self.statusText = nil
+                    self.streamingContent = content
+                    self.updateStreamingPlaceholder(sessionId: sessionId, content: self.streamingContent)
+                }
+            },
+            onDraftReplace: { [weak self] in
+                Task { @MainActor in
+                    guard let self = self else { return }
+                    self.streamingContent = ""
+                    self.statusText = "Refining response…"
+                    self.updateStreamingPlaceholder(sessionId: sessionId, content: "")
+                }
+            },
+            onStatus: { [weak self] status in
+                Task { @MainActor in
+                    guard let self = self else { return }
+                    self.statusText = status
                 }
             },
             onEnd: { [weak self] in
                 Task { @MainActor in
                     guard let self = self else { return }
-                    print("🟡 Stream ended, finalizing message")
                     self.isStreaming = false
+                    self.statusText = nil
                     await self.finalizeStreamingMessage(sessionId: sessionId)
                 }
             },
@@ -270,20 +447,40 @@ class ChatStore: ObservableObject {
                     guard let self = self else { return }
                     print("🔴 Streaming error: \(error)")
                     self.isStreaming = false
-                    
-                    // Remove temporary message on error
+                    self.statusText = nil
                     self.messages.removeAll { $0.id == -1 }
                 }
             }
         )
     }
+
+    private func updateStreamingPlaceholder(sessionId: Int, content: String) {
+        if let lastIndex = messages.lastIndex(where: { $0.id == -1 }) {
+            messages[lastIndex] = ICChatMessage(
+                id: -1,
+                sessionId: sessionId,
+                role: .assistant,
+                content: content,
+                createdAt: Date()
+            )
+        }
+    }
     
     private func finalizeStreamingMessage(sessionId: Int) async {
-        // Remove temporary message
-        messages.removeAll { $0.id == -1 }
-        
-        // Fetch latest messages to get the full assistant message with ID from server
-        await loadMessages(for: sessionId)
+        let finalStreamedText = streamingContent
+
+        // Fetch authoritative messages from backend and persist locally
+        do {
+            let fetched = try await apiService.fetchMessages(sessionId: sessionId)
+            messages = fetched
+            localCache.saveChatMessages(fetched, forSessionId: sessionId)
+        } catch {
+            // If network dropped right after streaming finished, preserve the streamed answer in view
+            print("Error finalizing streamed message (keeping streamed text): \(error)")
+            if finalStreamedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                messages.removeAll { $0.id == -1 }
+            }
+        }
         streamingContent = ""
     }
 }

@@ -572,10 +572,10 @@ class NewsletterPipelineService:
                 db_session, explicit_user_id=user_id
             )
 
-        # 1. Query Gmail for unread newsletter threads within lookback window
+        # 1. Query Gmail for unread emails carrying the configured Newsletters label
         query = self.cfg.build_gmail_query(lookback_days_override=lookback_days)
         all_thread_ids = await self.gmail.list_thread_ids(query)
-        logger.info("Gmail query matched %d unread newsletter thread(s)", len(all_thread_ids))
+        logger.info("Gmail query %r matched %d unread newsletter thread(s)", query, len(all_thread_ids))
 
         if not all_thread_ids:
             return {
@@ -732,12 +732,14 @@ class NewsletterPipelineService:
             len(created_doc_ids),
         )
 
-        # 7. Post-commit: archive & label each processed thread in Gmail
+        # 7. Post-commit: mark read, archive, and ensure Newsletters label on each processed thread
         gmail_updated_count = 0
         for t in fetched_threads:
             try:
                 await self.gmail.archive_and_label_thread(
-                    t.thread_id, self.cfg.newsletters_label_id
+                    t.thread_id,
+                    self.cfg.newsletters_label_id,
+                    label_name=self.cfg.newsletters_label_name,
                 )
                 pt_res = await db_session.execute(
                     select(ProcessedThread).where(ProcessedThread.thread_id == t.thread_id)

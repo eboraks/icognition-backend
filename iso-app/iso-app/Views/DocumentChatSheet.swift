@@ -123,14 +123,17 @@ struct DocumentChatSheet: View {
             .padding(.bottom, 12)
         } else if let summary, !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             ScrollView {
-                MarkdownText(markdown: summary)
-                    .foregroundColor(.primary)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
-                    .background(Color(.systemGray6))
-                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                    .padding(.horizontal)
-                    .padding(.bottom, 12)
+                MarkdownText(markdown: summary) { selected in
+                    store.addSelectionToChat(selected)
+                    withAnimation { summaryExpanded = false }
+                }
+                .foregroundColor(.primary)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .background(Color(.systemGray6))
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .padding(.horizontal)
+                .padding(.bottom, 12)
             }
         } else {
             Text("No AI insights for this page yet.")
@@ -186,6 +189,10 @@ struct DocumentChatSheet: View {
         }
 
         let document = await DocumentAPIService.shared.fetchDocument(documentId: request.documentId)
+        if let md = document?.aiMarkdownContent,
+           !md.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            AIContentCacheService.shared.saveMarkdown(documentId: request.documentId, markdown: md)
+        }
         summary = document?.aiMarkdownContent
         isLoadingSummary = false
     }

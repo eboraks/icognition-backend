@@ -56,19 +56,21 @@ def _b64(text: str) -> str:
 def test_newsletter_yaml_config_and_prompts():
     cfg = get_newsletter_config()
     query = cfg.build_gmail_query()
-    assert query.startswith("is:unread in:inbox newer_than:2d (")
-    assert cfg.build_gmail_query(lookback_days_override=0).startswith("is:unread in:inbox (")
-    assert "from:tldrnewsletter.com" in query
-    assert "from:lspace@mail.beehiiv.com" in query
-    assert "from:askhavivanything@creator.patreon.com" in query
-    assert "from:bariweiss" in query
+    assert query == "label:Newsletters is:unread newer_than:2d"
+    assert cfg.build_gmail_query(lookback_days_override=0) == "label:Newsletters is:unread"
+    assert "from:" not in query
+    assert "in:inbox" not in query
+    assert cfg.newsletters_label_name == "Newsletters"
     assert cfg.smart_folder_name == "Newsletter"
 
-    # Sender -> newsletter display tag resolution
+    # Sender -> newsletter display tag resolution (optional overrides + automatic fallback)
     assert cfg.resolve_newsletter_label("TLDR <dan@tldrnewsletter.com>") == "TLDR"
     assert cfg.resolve_newsletter_label("Latent Space <lspace@mail.beehiiv.com>") == "Latent Space"
     assert cfg.resolve_newsletter_label("Ask Haviv Anything <askhavivanything@creator.patreon.com>") == "Ask Haviv Anything"
     assert cfg.resolve_newsletter_label("The Free Press <bariweiss@thefp.com>") == "The Free Press"
+    # Any new newsletter tagged via Gmail rules automatically resolves from display name or domain
+    assert cfg.resolve_newsletter_label("Morning Brew <crew@morningbrew.com>") == "Morning Brew"
+    assert cfg.resolve_newsletter_label("editor@mail.semianalysis.com") == "Semianalysis"
 
     # Prompts load from backend/agent/prompts/newsletter.yaml (never hardcoded)
     daily_prompt = get_prompt(PromptType.NEWSLETTER_DAILY_REPORT.value)
@@ -347,8 +349,8 @@ async def test_pipeline_commits_db_before_mutating_gmail_and_creates_tagged_docu
         extracted_urls={"https://www.engadget.com/starship-16"},
     )
 
-    async def _record_gmail_modify(tid, label_id):
-        event_log.append(f"gmail_modify:{tid}:{label_id}")
+    async def _record_gmail_modify(tid, label_id, label_name="Newsletters"):
+        event_log.append(f"gmail_modify:{tid}:{label_id}:{label_name}")
 
     fake_gmail.archive_and_label_thread.side_effect = _record_gmail_modify
 
@@ -402,7 +404,7 @@ async def test_pipeline_commits_db_before_mutating_gmail_and_creates_tagged_docu
 
     # Critical safety invariant: DB commit MUST occur BEFORE Gmail mutation
     first_commit_idx = event_log.index("db_commit")
-    gmail_idx = event_log.index("gmail_modify:t_new_1:Label_16")
+    gmail_idx = event_log.index("gmail_modify:t_new_1:Label_16:Newsletters")
     assert first_commit_idx < gmail_idx
 
     # Document created with Newsletter Smart Folder + TLDR & Tech tags

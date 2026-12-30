@@ -29,7 +29,47 @@ struct ArticleData: Codable, Identifiable {
     let htmlFilePath: String?
     let hasLocalHTML: Bool
 
-    init(url: String, title: String, domain: String, content: String? = nil, metadata: ArticleMetadata? = nil, savedAt: Date = Date(), backendBookmarkId: String? = nil, backendDocumentId: String? = nil, aiMarkdownContent: String? = nil, htmlFilePath: String? = nil, hasLocalHTML: Bool = false) {
+    // Newsletter provenance & tag labels
+    let contentSource: String?
+    let newsletterCategory: String?
+    let newsletterSources: [String]
+    let tags: [String]
+
+    var isNewsletter: Bool {
+        if contentSource?.lowercased() == "newsletter" { return true }
+        return tags.contains { $0.lowercased() == "newsletter" }
+    }
+
+    /// Category + newsletter source labels (deduped, excluding the generic "Newsletter" badge)
+    var displayTags: [String] {
+        var result: [String] = []
+        let candidates = ([newsletterCategory].compactMap { $0 } + newsletterSources + tags)
+        for raw in candidates {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && trimmed.lowercased() != "newsletter" && !result.contains(trimmed) {
+                result.append(trimmed)
+            }
+        }
+        return result
+    }
+
+    init(
+        url: String,
+        title: String,
+        domain: String,
+        content: String? = nil,
+        metadata: ArticleMetadata? = nil,
+        savedAt: Date = Date(),
+        backendBookmarkId: String? = nil,
+        backendDocumentId: String? = nil,
+        aiMarkdownContent: String? = nil,
+        htmlFilePath: String? = nil,
+        hasLocalHTML: Bool = false,
+        contentSource: String? = nil,
+        newsletterCategory: String? = nil,
+        newsletterSources: [String] = [],
+        tags: [String] = []
+    ) {
         self.url = url
         self.title = title
         self.domain = domain
@@ -41,6 +81,10 @@ struct ArticleData: Codable, Identifiable {
         self.aiMarkdownContent = aiMarkdownContent
         self.htmlFilePath = htmlFilePath
         self.hasLocalHTML = hasLocalHTML
+        self.contentSource = contentSource
+        self.newsletterCategory = newsletterCategory
+        self.newsletterSources = newsletterSources
+        self.tags = tags
     }
     
     // Custom decoding to handle missing savedAt field and content field
@@ -70,6 +114,12 @@ struct ArticleData: Codable, Identifiable {
         // Handle HTML file storage fields
         self.htmlFilePath = try container.decodeIfPresent(String.self, forKey: .htmlFilePath)
         self.hasLocalHTML = try container.decodeIfPresent(Bool.self, forKey: .hasLocalHTML) ?? false
+
+        // Newsletter provenance & tags (optional for backward compatibility)
+        self.contentSource = try container.decodeIfPresent(String.self, forKey: .contentSource)
+        self.newsletterCategory = try container.decodeIfPresent(String.self, forKey: .newsletterCategory)
+        self.newsletterSources = try container.decodeIfPresent([String].self, forKey: .newsletterSources) ?? []
+        self.tags = try container.decodeIfPresent([String].self, forKey: .tags) ?? []
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -77,6 +127,7 @@ struct ArticleData: Codable, Identifiable {
         case backendBookmarkId, backendDocumentId
         case aiMarkdownContent
         case htmlFilePath, hasLocalHTML
+        case contentSource, newsletterCategory, newsletterSources, tags
     }
 }
 
@@ -168,6 +219,23 @@ struct ProcessingStats {
 
 // MARK: - Document Data (from Backend)
 
+/// Structured metadata payload attached to backend documents (e.g. newsletters)
+struct DocumentMetadataPayload: Codable {
+    let sourceKind: String?
+    let reportDate: String?
+    let category: String?
+    let newsletterSources: [String]?
+    let tags: [String]?
+
+    enum CodingKeys: String, CodingKey {
+        case sourceKind = "source_kind"
+        case reportDate = "report_date"
+        case category
+        case newsletterSources = "newsletter_sources"
+        case tags
+    }
+}
+
 /// Document data from the backend API
 struct DocumentData: Codable {
     let id: Int  // Changed from String to Int to match backend
@@ -182,7 +250,8 @@ struct DocumentData: Codable {
     let author: String?
     let publicationDate: String?
     let description: String?
-    let keywords: String?
+    let keywords: [String]?
+    let documentMetadata: DocumentMetadataPayload?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -198,6 +267,31 @@ struct DocumentData: Codable {
         case publicationDate = "publication_date"
         case description
         case keywords
+        case documentMetadata = "document_metadata"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(Int.self, forKey: .id)
+        title = try container.decodeIfPresent(String.self, forKey: .title)
+        url = try container.decodeIfPresent(String.self, forKey: .url)
+        content = try container.decodeIfPresent(String.self, forKey: .content)
+        aiIsAbout = try container.decodeIfPresent(String.self, forKey: .aiIsAbout)
+        aiMarkdownContent = try container.decodeIfPresent(String.self, forKey: .aiMarkdownContent)
+        updatedAt = try container.decodeIfPresent(String.self, forKey: .updatedAt)
+        userId = try container.decodeIfPresent(String.self, forKey: .userId)
+        contentSource = try container.decodeIfPresent(String.self, forKey: .contentSource)
+        author = try container.decodeIfPresent(String.self, forKey: .author)
+        publicationDate = try container.decodeIfPresent(String.self, forKey: .publicationDate)
+        description = try container.decodeIfPresent(String.self, forKey: .description)
+        if let arr = try? container.decodeIfPresent([String].self, forKey: .keywords) {
+            keywords = arr
+        } else if let str = try? container.decodeIfPresent(String.self, forKey: .keywords) {
+            keywords = str.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        } else {
+            keywords = nil
+        }
+        documentMetadata = try? container.decodeIfPresent(DocumentMetadataPayload.self, forKey: .documentMetadata)
     }
 }
 

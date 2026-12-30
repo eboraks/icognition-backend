@@ -126,9 +126,9 @@ struct ICChatMessage: Codable, Identifiable, Equatable {
     let content: String
     let createdAt: Date
     
-    // Equatable conformance - compare by id
+    // Equatable conformance — include content & role so streaming token updates trigger SwiftUI diffs
     static func == (lhs: ICChatMessage, rhs: ICChatMessage) -> Bool {
-        lhs.id == rhs.id
+        lhs.id == rhs.id && lhs.role == rhs.role && lhs.content == rhs.content
     }
     
     enum CodingKeys: String, CodingKey {
@@ -210,4 +210,88 @@ struct ChatSessionTitleUpdate: Codable {
 struct ChatMessageCreate: Codable {
     let content: String
 }
+
+// MARK: - YAML-Driven Chat Agent & Model Config
+
+struct ChatModelOption: Codable, Identifiable, Equatable, Hashable {
+    let id: String
+    let label: String
+    let shortLabel: String
+    let description: String?
+    let modelId: String?
+    let thinkingLevels: [String]
+    let defaultThinkingLevel: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case label
+        case shortLabel = "short_label"
+        case description
+        case modelId = "model_id"
+        case thinkingLevels = "thinking_levels"
+        case defaultThinkingLevel = "default_thinking_level"
+    }
+
+    init(
+        id: String,
+        label: String,
+        shortLabel: String,
+        description: String? = nil,
+        modelId: String? = nil,
+        thinkingLevels: [String] = [],
+        defaultThinkingLevel: String? = nil
+    ) {
+        self.id = id
+        self.label = label
+        self.shortLabel = shortLabel
+        self.description = description
+        self.modelId = modelId
+        self.thinkingLevels = thinkingLevels
+        self.defaultThinkingLevel = defaultThinkingLevel
+    }
+}
+
+struct ChatAgentConfig: Codable, Equatable {
+    let defaultModel: String
+    let defaultThinkingLevel: String?
+    let researchModel: String?
+    let researchThinkingLevel: String?
+    let models: [ChatModelOption]
+
+    enum CodingKeys: String, CodingKey {
+        case defaultModel = "default_model"
+        case defaultThinkingLevel = "default_thinking_level"
+        case researchModel = "research_model"
+        case researchThinkingLevel = "research_thinking_level"
+        case models
+    }
+
+    static let fallback = ChatAgentConfig(
+        defaultModel: "hydrogen",
+        defaultThinkingLevel: "medium",
+        researchModel: "neon",
+        researchThinkingLevel: "high",
+        models: [
+            ChatModelOption(
+                id: "hydrogen",
+                label: "Gemini 4 Hydrogen",
+                shortLabel: "Hydrogen",
+                description: "Fast everyday reasoning and chat",
+                modelId: "gemini-4-hydrogen",
+                thinkingLevels: ["minimal", "low", "medium", "high", "xhigh"],
+                defaultThinkingLevel: "medium"
+            ),
+            ChatModelOption(
+                id: "neon",
+                label: "Gemini 4 Neon",
+                shortLabel: "Neon",
+                description: "Deep reasoning and research synthesis",
+                modelId: "gemini-4-neon",
+                thinkingLevels: ["low", "medium", "high", "xhigh"],
+                defaultThinkingLevel: "high"
+            )
+        ]
+    )
+}
+
 

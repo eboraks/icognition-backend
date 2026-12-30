@@ -51,6 +51,7 @@ class SenderRule:
 
 @dataclass(frozen=True)
 class NewsletterPipelineConfig:
+    newsletters_label_name: str
     newsletters_label_id: str
     base_filter: str
     senders: Tuple[SenderRule, ...]
@@ -64,15 +65,28 @@ class NewsletterPipelineConfig:
     max_threads_per_run: int = 25
 
     def build_gmail_query(self, lookback_days_override: Optional[int] = None) -> str:
-        """Build the Gmail search query from base_filter + lookback window + all configured senders."""
+        """
+        Build the Gmail search query from the configured Gmail label + base_filter + lookback window.
+        No sender addresses are hardcoded in the query — any unread email carrying
+        ``newsletters_label_name`` (via Gmail filter rules) is included.
+        """
         effective_days = self.lookback_days if lookback_days_override is None else lookback_days_override
-        prefix = self.base_filter
-        if effective_days and effective_days > 0 and "newer_than:" not in prefix:
-            prefix = f"{prefix} newer_than:{effective_days}d"
-        clauses = [f"from:{rule.from_pattern}" for rule in self.senders]
-        if not clauses:
-            return prefix
-        return f"{prefix} ({' OR '.join(clauses)})"
+        parts: List[str] = []
+
+        label_name = (self.newsletters_label_name or "").strip()
+        if label_name and "label:" not in self.base_filter.lower():
+            if any(ch.isspace() for ch in label_name):
+                parts.append(f'label:"{label_name}"')
+            else:
+                parts.append(f"label:{label_name}")
+
+        if self.base_filter:
+            parts.append(self.base_filter)
+
+        if effective_days and effective_days > 0 and "newer_than:" not in self.base_filter.lower():
+            parts.append(f"newer_than:{effective_days}d")
+
+        return " ".join(parts)
 
     def resolve_newsletter_label(self, from_header: str) -> str:
         """
@@ -114,15 +128,22 @@ def get_newsletter_config(config_path: Optional[Path] = None) -> NewsletterPipel
 
     gmail_raw = raw.get("gmail") or {}
     pipeline_raw = raw.get("pipeline") or {}
+    raw_sender_labels = raw.get("sender_labels")
+    if raw_sender_labels is None:
+        raw_sender_labels = raw.get("senders")
     senders = tuple(
         SenderRule(
             from_pattern=str(entry["from"]).strip(),
             label=str(entry.get("label") or entry["from"]).strip(),
         )
-        for entry in (raw.get("senders") or [])
+        for entry in (raw_sender_labels or [])
         if entry and entry.get("from")
     )
 
+    label_name = (
+        os.getenv("GMAIL_NEWSLETTERS_LABEL_NAME")
+        or str(gmail_raw.get("newsletters_label_name", "Newsletters"))
+    ).strip() or "Newsletters"
     label_id = os.getenv("GMAIL_NEWSLETTERS_LABEL_ID") or str(
         gmail_raw.get("newsletters_label_id", settings.GMAIL_NEWSLETTERS_LABEL_ID or "Label_16")
     )
@@ -131,8 +152,9 @@ def get_newsletter_config(config_path: Optional[Path] = None) -> NewsletterPipel
     )
 
     parsed = NewsletterPipelineConfig(
+        newsletters_label_name=label_name,
         newsletters_label_id=label_id,
-        base_filter=str(gmail_raw.get("base_filter", "is:unread in:inbox")).strip(),
+        base_filter=str(gmail_raw.get("base_filter", "is:unread")).strip(),
         senders=senders,
         timezone=tz,
         max_batch_chars=int(pipeline_raw.get("max_batch_chars", 180000)),
@@ -525,9 +547,13 @@ class GmailClient:
         self._resolved_label_cache[label_id] = created_id
         return created_id
 
-    def _modify_thread_sync(self, thread_id: str, label_id: str) -> None:
+    def _modify_thread_sync(
+        self, thread_id: str, label_id: str, label_name: str = "Newsletters"
+    ) -> None:
         service = self._build_service()
-        effective_label_id = self._resolve_or_create_label_id_sync(label_id)
+        effective_label_id = self._resolve_or_create_label_id_sync(
+            label_id, fallback_name=label_name
+        )
         service.users().threads().modify(
             userId="me",
             id=thread_id,
@@ -560,5 +586,7 @@ class GmailClient:
         raw = await asyncio.to_thread(self._get_thread_sync, thread_id)
         return parse_gmail_thread(raw, cfg=cfg)
 
-    async def archive_and_label_thread(self, thread_id: str, label_id: str) -> None:
-        await asyncio.to_thread(self._modify_thread_sync, thread_id, label_id)
+    async def archive_and_label_thread(
+        self, thread_id: str, label_id: str, label_name: str = "Newsletters"
+    ) -> None:
+        await asyncio.to_thread(self._modify_thread_sync, thread_id, label_id, label_name)

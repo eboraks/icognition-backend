@@ -15,6 +15,8 @@ struct SettingsView: View {
     @State private var isTestingConnection = false
     @State private var connectionTestResult: String?
     @State private var showConnectionTestAlert = false
+    @State private var cacheStats: LocalCacheStats = LocalCacheStore.shared.stats()
+    @State private var showClearCacheConfirm = false
     
     init() {
         // Initialize with current environment
@@ -114,11 +116,48 @@ struct SettingsView: View {
                             .padding(.top, 4)
                     }
                 }
+
+                Section(header: Text("Offline Storage")) {
+                    HStack {
+                        Label("Saved Articles", systemImage: "doc.text")
+                        Spacer()
+                        Text("\(cacheStats.articleCount)")
+                            .foregroundColor(.secondary)
+                    }
+                    HStack {
+                        Label("Saved Chats", systemImage: "bubble.left.and.bubble.right")
+                        Spacer()
+                        Text("\(cacheStats.chatSessionCount) (\(cacheStats.chatMessageCount) msgs)")
+                            .foregroundColor(.secondary)
+                    }
+                    HStack {
+                        Label("Storage Used", systemImage: "internaldrive")
+                        Spacer()
+                        Text(cacheStats.formattedSize)
+                            .foregroundColor(.secondary)
+                    }
+                    Button(role: .destructive) {
+                        showClearCacheConfirm = true
+                    } label: {
+                        Label("Clear Local Cache", systemImage: "trash")
+                    }
+                    .disabled(cacheStats.totalBytes == 0)
+                }
             }
             .navigationTitle("Settings")
             .onAppear {
                 // Sync selected environment with current when view appears
                 selectedEnvironment = environmentManager.currentEnvironment
+                cacheStats = LocalCacheStore.shared.stats()
+            }
+            .alert("Clear Local Cache?", isPresented: $showClearCacheConfirm) {
+                Button("Cancel", role: .cancel) { }
+                Button("Clear", role: .destructive) {
+                    LocalCacheStore.shared.clearCurrentEnvironment()
+                    cacheStats = LocalCacheStore.shared.stats()
+                }
+            } message: {
+                Text("This removes locally saved backend articles and chat histories on this iPhone. They will download again next time you're online.")
             }
             .alert("Environment Changed", isPresented: $showSaveConfirmation) {
                 Button("OK", role: .cancel) { }
@@ -141,6 +180,7 @@ struct SettingsView: View {
         environmentManager.setEnvironment(selectedEnvironment)
         showSaveConfirmation = true
         connectionTestResult = nil // Clear previous test result
+        cacheStats = LocalCacheStore.shared.stats()
         AppLogger.ui("User changed backend environment to: \(selectedEnvironment.label)", level: .info)
     }
     

@@ -17,51 +17,65 @@ class DocumentsAPIService {
     
     private init() {}
     
+    /// Fetches all documents from the backend with pagination.
+    /// Returns `nil` when the network/API fails so callers don't overwrite local cache with an empty list.
+    func fetchAllDocumentsResult(page: Int = 1, pageSize: Int = 100, maxPages: Int = 5) async -> [DocumentData]? {
+        logger.info("📥 DocumentsAPIService: Fetching documents (page: \(page), pageSize: \(pageSize))")
+
+        var allDocs: [DocumentData] = []
+        var currentPage = page
+        var totalPages = 1
+
+        while currentPage <= totalPages && currentPage < page + maxPages {
+            do {
+                let endpoint = "/documents/?page=\(currentPage)&page_size=\(pageSize)"
+                let (data, statusCode) = try await httpClient.get(endpoint: endpoint, requiresAuth: true)
+
+                logger.info("📥 DocumentsAPIService: Response status \(statusCode) (page \(currentPage))")
+
+                guard statusCode == 200 else {
+                    logger.error("❌ DocumentsAPIService: API returned status \(statusCode)")
+                    if let responseString = String(data: data, encoding: .utf8) {
+                        logger.error("📄 Response body: \(responseString)")
+                    }
+                    return currentPage == page ? nil : allDocs
+                }
+
+                if let response = try? JSONDecoder().decode(DocumentsListResponse.self, from: data) {
+                    allDocs.append(contentsOf: response.documents)
+                    totalPages = max(response.totalPages, 1)
+                    logger.info("✅ DocumentsAPIService: Fetched \(response.documents.count) docs (page \(currentPage)/\(totalPages))")
+                    if response.documents.isEmpty || currentPage >= totalPages {
+                        break
+                    }
+                    currentPage += 1
+                } else if let documents = try? JSONDecoder().decode([DocumentData].self, from: data) {
+                    allDocs.append(contentsOf: documents)
+                    logger.info("✅ DocumentsAPIService: Fetched \(documents.count) documents as direct array")
+                    break
+                } else {
+                    logger.warning("⚠️ DocumentsAPIService: Could not decode documents")
+                    if let responseString = String(data: data, encoding: .utf8) {
+                        logger.debug("📄 Response body: \(responseString.prefix(500))")
+                    }
+                    return currentPage == page ? nil : allDocs
+                }
+            } catch {
+                logger.error("❌ DocumentsAPIService: Fetch failed: \(error.localizedDescription)")
+                return currentPage == page ? nil : allDocs
+            }
+        }
+
+        return allDocs
+    }
+
     /// Fetches all documents from the backend with pagination
     /// - Parameters:
     ///   - page: Page number (default: 1)
     ///   - pageSize: Number of items per page (default: 100)
     /// - Returns: Array of DocumentData or empty array if failed
     func fetchAllDocuments(page: Int = 1, pageSize: Int = 100) async -> [DocumentData] {
-        logger.info("📥 DocumentsAPIService: Fetching documents (page: \(page), pageSize: \(pageSize))")
-        
-        do {
-            let endpoint = "/documents/?page=\(page)&page_size=\(pageSize)"
-            let (data, statusCode) = try await httpClient.get(endpoint: endpoint, requiresAuth: true)
-            
-            logger.info("📥 DocumentsAPIService: Response status \(statusCode)")
-            
-            if statusCode == 200 {
-                // Try to decode as DocumentsListResponse with "documents" key
-                if let response = try? JSONDecoder().decode(DocumentsListResponse.self, from: data) {
-                    logger.info("✅ DocumentsAPIService: Fetched \(response.documents.count) documents from paginated response")
-                    return response.documents
-                }
-                // Fallback: try as direct array
-                else if let documents = try? JSONDecoder().decode([DocumentData].self, from: data) {
-                    logger.info("✅ DocumentsAPIService: Fetched \(documents.count) documents as direct array")
-                    return documents
-                }
-                // If both fail, log the response
-                else {
-                    logger.warning("⚠️ DocumentsAPIService: Could not decode documents")
-                    if let responseString = String(data: data, encoding: .utf8) {
-                        logger.debug("📄 Response body: \(responseString.prefix(500))")
-                    }
-                    return []
-                }
-            } else {
-                logger.error("❌ DocumentsAPIService: API returned status \(statusCode)")
-                if let responseString = String(data: data, encoding: .utf8) {
-                    logger.error("📄 Response body: \(responseString)")
-                }
-                return []
-            }
-            
-        } catch {
-            logger.error("❌ DocumentsAPIService: Fetch failed: \(error.localizedDescription)")
-            return []
-        }
+        return await fetchAllDocumentsResult(page: page, pageSize: pageSize) ?? []
     }
     
     /// Converts DocumentData to ArticleData for display in LibraryView
@@ -96,8 +110,10 @@ class DocumentsAPIService {
         }
         
         // Create ArticleMetadata if available
+        let resolvedDescription = document.description ?? document.aiIsAbout
+        let resolvedAuthor = document.author ?? document.documentMetadata?.newsletterSources?.joined(separator: ", ")
         var metadata: ArticleMetadata?
-        if let author = document.author {
+        if resolvedAuthor != nil || resolvedDescription != nil || document.publicationDate != nil {
             let pubDate: Date?
             if let pubDateString = document.publicationDate {
                 pubDate = dateFormatter.date(from: pubDateString)
@@ -105,13 +121,18 @@ class DocumentsAPIService {
                 pubDate = savedAt
             }
             metadata = ArticleMetadata(
-                description: document.description,
+                description: resolvedDescription,
                 imageURL: nil,
-                author: author,
+                author: resolvedAuthor,
                 publishedDate: pubDate
             )
         }
-        
+
+        let metaPayload = document.documentMetadata
+        let effectiveContentSource = document.contentSource ?? metaPayload?.sourceKind
+        let nlSources = metaPayload?.newsletterSources ?? []
+        let tags = metaPayload?.tags ?? document.keywords ?? []
+
         return ArticleData(
             url: document.url ?? "",
             title: document.title ?? "Untitled",
@@ -121,7 +142,11 @@ class DocumentsAPIService {
             savedAt: savedAt,
             backendBookmarkId: nil, // We'll map this from bookmarks if needed
             backendDocumentId: String(document.id),
-            aiMarkdownContent: document.aiMarkdownContent
+            aiMarkdownContent: document.aiMarkdownContent,
+            contentSource: effectiveContentSource,
+            newsletterCategory: metaPayload?.category,
+            newsletterSources: nlSources,
+            tags: tags
         )
     }
 }
