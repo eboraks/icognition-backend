@@ -8,7 +8,7 @@ from sqlalchemy import Text
 import os
 from pgvector.sqlalchemy import Vector
 from typing import Optional, List, Dict, Any
-from datetime import datetime
+from datetime import datetime, timezone
 from pydantic import BaseModel, ConfigDict
 # Legacy import removed - icog_util moved to legacy_files
 
@@ -91,11 +91,11 @@ class Document(SQLModel, table=True):
     
     # Timestamps
     created_at: Optional[datetime] = Field(
-        default_factory=datetime.utcnow,
+        default_factory=lambda: datetime.now(timezone.utc),
         sa_column=Column(DateTime(timezone=True), server_default=func.now())
     )
     updated_at: Optional[datetime] = Field(
-        default_factory=datetime.utcnow,
+        default_factory=lambda: datetime.now(timezone.utc),
         sa_column=Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
     )
     
@@ -129,7 +129,10 @@ class Document(SQLModel, table=True):
     ai_citations: List[Dict] = Field(default=[], sa_column=Column(JSON))
 
     # Publication and processing
-    publication_date: datetime = Field(default=None, nullable=True)
+    publication_date: Optional[datetime] = Field(
+        default=None,
+        sa_column=Column(DateTime(timezone=False), nullable=True),
+    )
     opened_at: Optional[datetime] = Field(
         default=None,
         sa_column=Column(DateTime(timezone=True), nullable=True),
