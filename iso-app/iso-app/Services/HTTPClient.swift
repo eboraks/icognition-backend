@@ -14,6 +14,7 @@ class HTTPClient {
     static let shared = HTTPClient()
     
     private let session: URLSession
+    private let longTimeoutSession: URLSession
     private let environmentManager = BackendEnvironmentManager.shared
     private let timeout: TimeInterval = 30.0
     
@@ -26,6 +27,11 @@ class HTTPClient {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = timeout
         self.session = URLSession(configuration: config)
+
+        let longConfig = URLSessionConfiguration.default
+        longConfig.timeoutIntervalForRequest = 300.0
+        longConfig.timeoutIntervalForResource = 300.0
+        self.longTimeoutSession = URLSession(configuration: longConfig)
         
         AppLogger.network("HTTPClient initialized with base URL: \(self.baseURL)", level: .info)
         AppLogger.network("Current environment: \(environmentManager.currentEnvironment.label)", level: .info)
@@ -52,13 +58,20 @@ class HTTPClient {
     ///   - endpoint: The API endpoint
     ///   - body: Request body data
     ///   - requiresAuth: Whether to include auth token (default: false)
+    ///   - timeout: Optional custom timeout (seconds) for long-running jobs
     /// - Returns: HTTP response data and status code
-    func post(endpoint: String, body: Data?, requiresAuth: Bool = false) async throws -> (data: Data, statusCode: Int) {
+    func post(
+        endpoint: String,
+        body: Data?,
+        requiresAuth: Bool = false,
+        timeout: TimeInterval? = nil
+    ) async throws -> (data: Data, statusCode: Int) {
         return try await makeRequest(
             method: "POST",
             endpoint: endpoint,
             body: body,
-            requiresAuth: requiresAuth
+            requiresAuth: requiresAuth,
+            timeoutOverride: timeout
         )
     }
     
@@ -98,7 +111,8 @@ class HTTPClient {
         method: String,
         endpoint: String,
         body: Data?,
-        requiresAuth: Bool
+        requiresAuth: Bool,
+        timeoutOverride: TimeInterval? = nil
     ) async throws -> (data: Data, statusCode: Int) {
         
         let fullURL = "\(baseURL)\(endpoint)"
@@ -109,9 +123,12 @@ class HTTPClient {
             throw HTTPClientError.invalidURL
         }
         
+        let effectiveTimeout = timeoutOverride ?? timeout
+        let activeSession = effectiveTimeout > timeout ? longTimeoutSession : session
+
         var request = URLRequest(url: url)
         request.httpMethod = method
-        request.timeoutInterval = timeout
+        request.timeoutInterval = effectiveTimeout
         
         // Add content type for requests with body
         if let body = body {
@@ -139,7 +156,7 @@ class HTTPClient {
         request.setValue("iCognition-iOS/1.0", forHTTPHeaderField: "User-Agent")
         
         do {
-            let (data, response) = try await session.data(for: request)
+            let (data, response) = try await activeSession.data(for: request)
             
             guard let httpResponse = response as? HTTPURLResponse else {
                 throw HTTPClientError.invalidResponse
@@ -157,7 +174,7 @@ class HTTPClient {
                     AppLogger.auth("Retrying request with refreshed token", level: .debug)
                     
                     // Retry the request
-                    let (retryData, retryResponse) = try await session.data(for: request)
+                    let (retryData, retryResponse) = try await activeSession.data(for: request)
                     
                     guard let retryHttpResponse = retryResponse as? HTTPURLResponse else {
                         throw HTTPClientError.invalidResponse

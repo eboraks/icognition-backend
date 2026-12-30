@@ -30,9 +30,18 @@ struct LibraryView: View {
     @State private var entityTree: EntityTreeResponse?
     @State private var selectedEntityIds: Set<Int> = []
     @State private var showNewslettersOnly = false
+    @State private var showUnreadOnly = false
+    @State private var isRunningNewsletterAnalysis = false
+    @State private var newsletterAlertTitle = "Newsletter Analysis"
+    @State private var newsletterAlertMessage: String?
+    @State private var showingNewsletterAlert = false
 
     private var newsletterCount: Int {
         documents.filter { $0.isNewsletter }.count
+    }
+
+    private var unreadCount: Int {
+        documents.filter { !$0.isRead }.count
     }
 
     /// Local articles not yet pushed to the backend (Unsynced).
@@ -47,11 +56,42 @@ struct LibraryView: View {
                 AppHeaderView()
                 
                 // Custom Header "My Library" - reduced size
-                HStack {
+                HStack(spacing: 10) {
                     Text("My Library")
                         .font(.title2)
                         .fontWeight(.bold)
                     Spacer()
+
+                    // Run Daily Newsletter Analysis on demand (unread Gmail "Newsletters" label)
+                    Button(action: {
+                        Task { await runNewsletterAnalysis() }
+                    }) {
+                        HStack(spacing: 5) {
+                            if isRunningNewsletterAnalysis {
+                                ProgressView()
+                                    .scaleEffect(0.7)
+                            } else {
+                                Image(systemName: "envelope.badge.fill")
+                                    .font(.caption)
+                            }
+                            Text(isRunningNewsletterAnalysis ? "Analyzing…" : "Run Digest")
+                                .font(.caption)
+                                .fontWeight(.semibold)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(
+                            (isOnline && !isRunningNewsletterAnalysis)
+                                ? Color.indigo.opacity(0.14)
+                                : Color(.secondarySystemBackground)
+                        )
+                        .foregroundColor(
+                            (isOnline && !isRunningNewsletterAnalysis) ? .indigo : .secondary
+                        )
+                        .clipShape(Capsule())
+                    }
+                    .disabled(!isOnline || isRunningNewsletterAnalysis)
+                    .accessibilityLabel("Run Newsletter Analysis")
 
                     // Library-wide chat + past conversations (previously the Q&A tab).
                     Button(action: { showingChats = true }) {
@@ -64,40 +104,60 @@ struct LibraryView: View {
                 .padding(.top, 4)
                 
                 // Filter + Sync Bar
-                HStack(spacing: 12) {
-                    Button(action: {
-                        showingEntityTreeFilter = true
-                    }) {
-                        VStack(spacing: 4) {
-                            Text("Filter")
-                                .font(.subheadline)
-                                .foregroundColor(.primary)
-                            Rectangle()
-                                .fill(selectedEntityIds.isEmpty ? Color.clear : Color.blue)
-                                .frame(height: 2)
-                        }
-                    }
-
-                    if newsletterCount > 0 {
-                        Button(action: {
-                            showNewslettersOnly.toggle()
-                        }) {
-                            HStack(spacing: 4) {
-                                Image(systemName: "envelope.fill")
-                                    .font(.caption2)
-                                Text("Newsletters (\(newsletterCount))")
-                                    .font(.caption)
-                                    .fontWeight(.medium)
+                HStack(spacing: 10) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            Button(action: {
+                                showingEntityTreeFilter = true
+                            }) {
+                                VStack(spacing: 4) {
+                                    Text("Filter")
+                                        .font(.subheadline)
+                                        .foregroundColor(.primary)
+                                    Rectangle()
+                                        .fill(selectedEntityIds.isEmpty ? Color.clear : Color.blue)
+                                        .frame(height: 2)
+                                }
                             }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(showNewslettersOnly ? Color.indigo : Color(.secondarySystemBackground))
-                            .foregroundColor(showNewslettersOnly ? .white : .indigo)
-                            .clipShape(Capsule())
+
+                            Button(action: {
+                                showUnreadOnly.toggle()
+                            }) {
+                                HStack(spacing: 4) {
+                                    Circle()
+                                        .fill(showUnreadOnly ? Color.white : Color.blue)
+                                        .frame(width: 6, height: 6)
+                                    Text("Unread (\(unreadCount))")
+                                        .font(.caption)
+                                        .fontWeight(.medium)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(showUnreadOnly ? Color.blue : Color(.secondarySystemBackground))
+                                .foregroundColor(showUnreadOnly ? .white : .blue)
+                                .clipShape(Capsule())
+                            }
+
+                            if newsletterCount > 0 {
+                                Button(action: {
+                                    showNewslettersOnly.toggle()
+                                }) {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "envelope.fill")
+                                            .font(.caption2)
+                                        Text("Newsletters (\(newsletterCount))")
+                                            .font(.caption)
+                                            .fontWeight(.medium)
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(showNewslettersOnly ? Color.indigo : Color(.secondarySystemBackground))
+                                    .foregroundColor(showNewslettersOnly ? .white : .indigo)
+                                    .clipShape(Capsule())
+                                }
+                            }
                         }
                     }
-
-                    Spacer()
 
                     // Connection status
                     HStack(spacing: 6) {
@@ -174,6 +234,11 @@ struct LibraryView: View {
                 // A new capture (or sync) updated Core Data — remerge immediately.
                 rebuildAndFilter(local: newArticles)
             }
+            .onReceive(NotificationCenter.default.publisher(for: .articleReadStateChanged)) { notification in
+                guard let url = notification.userInfo?["url"] as? String else { return }
+                let openedAt = notification.userInfo?["openedAt"] as? Date
+                applyLocalReadState(url: url, openedAt: openedAt)
+            }
             .onChange(of: searchText) { _ in
                 filterArticles()
             }
@@ -182,6 +247,14 @@ struct LibraryView: View {
             }
             .onChange(of: showNewslettersOnly) { _ in
                 filterArticles()
+            }
+            .onChange(of: showUnreadOnly) { _ in
+                filterArticles()
+            }
+            .alert(newsletterAlertTitle, isPresented: $showingNewsletterAlert) {
+                Button("OK", role: .cancel) { }
+            } message: {
+                Text(newsletterAlertMessage ?? "")
             }
         }
     }
@@ -197,6 +270,19 @@ struct LibraryView: View {
                 }
                 .listRowSeparator(.hidden)
                 .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                    Button {
+                        Task {
+                            await toggleReadState(article)
+                        }
+                    } label: {
+                        Label(
+                            article.isRead ? "Unread" : "Read",
+                            systemImage: article.isRead ? "envelope.badge" : "checkmark.circle"
+                        )
+                    }
+                    .tint(article.isRead ? .blue : .green)
+                }
                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                     Button("Delete") {
                         Task {
@@ -302,8 +388,24 @@ struct LibraryView: View {
 
         if let fetched = await DocumentsAPIService.shared.fetchAllDocumentsResult() {
             let converted = fetched.map { DocumentsAPIService.shared.convertToArticleData($0) }
+
+            // Push any offline-opened read marks up to the backend if backend hasn't recorded them yet
+            let localReadOverrides = LocalCacheStore.shared.loadReadOverrides()
+            let pendingOfflineReads = converted.filter { doc in
+                doc.openedAt == nil && localReadOverrides[URLCanonical.clean(doc.url)] != nil && doc.backendDocumentId != nil
+            }
+            if !pendingOfflineReads.isEmpty {
+                Task.detached(priority: .utility) {
+                    for doc in pendingOfflineReads {
+                        if let docId = doc.backendDocumentId {
+                            _ = await DocumentAPIService.shared.markDocumentRead(documentId: docId, isRead: true)
+                        }
+                    }
+                }
+            }
+
             LocalCacheStore.shared.saveBackendArticles(converted)
-            // Read back merged snapshot (preserves any richer per-doc AI markdown)
+            // Read back merged snapshot (preserves any richer per-doc AI markdown & local read states)
             let persisted = LocalCacheStore.shared.loadBackendArticles()
             await MainActor.run {
                 self.backendDocuments = persisted.isEmpty ? converted : persisted
@@ -328,10 +430,84 @@ struct LibraryView: View {
     /// Backend wins on collision (it carries AI content + document id); local-only
     /// (Unsynced) articles are preserved so captures show even before syncing.
     private func mergeArticles(local: [ArticleData], backend: [ArticleData]) -> [ArticleData] {
+        let readOverrides = LocalCacheStore.shared.loadReadOverrides()
         var byKey: [String: ArticleData] = [:]
-        for a in local { byKey[URLCanonical.clean(a.url)] = a }
-        for b in backend { byKey[URLCanonical.clean(b.url)] = b }
+        for a in local {
+            let key = URLCanonical.clean(a.url)
+            if a.openedAt == nil, let localRead = readOverrides[key] {
+                byKey[key] = a.withOpenedAt(localRead)
+            } else {
+                byKey[key] = a
+            }
+        }
+        for b in backend {
+            let key = URLCanonical.clean(b.url)
+            if b.openedAt == nil, let localRead = readOverrides[key] {
+                byKey[key] = b.withOpenedAt(localRead)
+            } else {
+                byKey[key] = b
+            }
+        }
         return Array(byKey.values)
+    }
+
+    private func applyLocalReadState(url: String, openedAt: Date?) {
+        let targetKey = URLCanonical.clean(url)
+        backendDocuments = backendDocuments.map { item in
+            URLCanonical.clean(item.url) == targetKey ? item.withOpenedAt(openedAt) : item
+        }
+        rebuildAndFilter()
+    }
+
+    private func toggleReadState(_ article: ArticleData) async {
+        let newIsRead = !article.isRead
+        let newOpenedAt: Date? = newIsRead ? Date() : nil
+
+        LocalCacheStore.shared.updateArticleOpenedAt(
+            url: article.url,
+            documentId: article.backendDocumentId,
+            openedAt: newOpenedAt
+        )
+        await MainActor.run {
+            applyLocalReadState(url: article.url, openedAt: newOpenedAt)
+        }
+        if let docId = article.backendDocumentId {
+            _ = await DocumentAPIService.shared.markDocumentRead(documentId: docId, isRead: newIsRead)
+        }
+    }
+
+    /// Triggers the backend newsletter analysis job for unread Gmail emails labeled "Newsletters".
+    private func runNewsletterAnalysis() async {
+        guard isOnline, !isRunningNewsletterAnalysis else { return }
+        await MainActor.run { isRunningNewsletterAnalysis = true }
+
+        do {
+            let result = try await DocumentAPIService.shared.runNewsletterAnalysis()
+            await refreshLibrary()
+
+            let message: String
+            if result.status == "no_new_newsletters" || result.threadsProcessed == 0 {
+                message = "No new unread emails found under your Gmail \"Newsletters\" label."
+            } else {
+                let storyWord = result.documentsCreated == 1 ? "story" : "stories"
+                let emailWord = result.threadsProcessed == 1 ? "newsletter" : "newsletters"
+                message = "Analyzed \(result.threadsProcessed) \(emailWord) and added \(result.documentsCreated) new \(storyWord) to your library."
+            }
+
+            await MainActor.run {
+                self.isRunningNewsletterAnalysis = false
+                self.newsletterAlertTitle = "Newsletter Analysis Complete"
+                self.newsletterAlertMessage = message
+                self.showingNewsletterAlert = true
+            }
+        } catch {
+            await MainActor.run {
+                self.isRunningNewsletterAnalysis = false
+                self.newsletterAlertTitle = "Newsletter Analysis Failed"
+                self.newsletterAlertMessage = error.localizedDescription
+                self.showingNewsletterAlert = true
+            }
+        }
     }
 
     /// Recompute the merged list and reapply search/entity filters.
@@ -367,6 +543,10 @@ struct LibraryView: View {
 
         if showNewslettersOnly {
             filtered = filtered.filter { $0.isNewsletter }
+        }
+
+        if showUnreadOnly {
+            filtered = filtered.filter { !$0.isRead }
         }
 
         if !searchText.isEmpty {
@@ -440,20 +620,33 @@ struct ArticleCardView: View {
     var body: some View {
         Button(action: onTap) {
             HStack(alignment: .top, spacing: 12) {
-                // Icon
-                Image(systemName: article.isNewsletter ? "envelope.fill" : "globe")
-                    .font(.system(size: 18))
-                    .foregroundColor(article.isNewsletter ? .indigo : .secondary)
-                    .frame(width: 24, height: 24)
-                    .padding(.top, 2)
+                // Unread dot + Icon
+                VStack(spacing: 6) {
+                    Image(systemName: article.isNewsletter ? "envelope.fill" : "globe")
+                        .font(.system(size: 18))
+                        .foregroundColor(
+                            article.isRead
+                                ? Color.secondary.opacity(0.6)
+                                : (article.isNewsletter ? .indigo : .blue)
+                        )
+                        .frame(width: 24, height: 24)
+                        .padding(.top, 2)
+
+                    if !article.isRead {
+                        Circle()
+                            .fill(Color.blue)
+                            .frame(width: 7, height: 7)
+                            .accessibilityLabel("Unread")
+                    }
+                }
 
                 // Content
                 VStack(alignment: .leading, spacing: 6) {
                     Text(article.title)
                         .font(.headline)
-                        .fontWeight(.semibold)
+                        .fontWeight(article.isRead ? .regular : .semibold)
                         .lineLimit(2)
-                        .foregroundColor(.primary)
+                        .foregroundColor(article.isRead ? .secondary : .primary)
 
                     if article.isNewsletter || !article.displayTags.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
@@ -503,11 +696,18 @@ struct ArticleCardView: View {
                         Text(article.savedAt, formatter: dateFormatter)
                             .font(.caption)
                             .foregroundColor(.secondary)
+
+                        if article.isRead {
+                            Spacer()
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.caption2)
+                                .foregroundColor(.secondary.opacity(0.6))
+                        }
                     }
                 }
             }
             .padding()
-            .background(Color.white)
+            .background(article.isRead ? Color(.secondarySystemBackground).opacity(0.45) : Color.white)
             .cornerRadius(8)
             .shadow(color: Color.black.opacity(0.05), radius: 2, x: 0, y: 1)
             .overlay(

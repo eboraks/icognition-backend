@@ -2,6 +2,7 @@
 API routes for document management
 """
 
+from datetime import datetime, timezone
 from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, status, Query, BackgroundTasks
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -335,6 +336,45 @@ async def get_document_status(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to retrieve document status: {str(e)}",
+        )
+
+
+@router.post("/{document_id}/read", response_model=DocumentResponse)
+async def mark_document_read(
+    document_id: int,
+    is_read: bool = Query(default=True, description="True to mark opened/read, False to mark unread"),
+    user_context: UserContext = Depends(get_active_user_context),
+    session: AsyncSession = Depends(get_session),
+):
+    """Mark a document as read (recording opened_at UTC timestamp) or unread (clearing opened_at)."""
+    try:
+        document_service = DocumentService(session)
+        document = await document_service.get_document_by_id(
+            user_id=user_context.user_id,
+            document_id=document_id,
+        )
+        if not document:
+            raise NotFoundError(f"Document {document_id} not found")
+
+        if is_read:
+            if document.opened_at is None:
+                document.opened_at = datetime.now(timezone.utc)
+        else:
+            document.opened_at = None
+
+        session.add(document)
+        await session.commit()
+        await session.refresh(document)
+
+        return DocumentResponse.model_validate(document)
+
+    except NotFoundError:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to update read state for document {document_id}: {str(e)}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to update document read state: {str(e)}",
         )
 
 

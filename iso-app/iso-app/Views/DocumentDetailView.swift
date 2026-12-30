@@ -90,6 +90,7 @@ struct DocumentDetailView: View {
             }
             .onAppear {
                 Task {
+                    await markOpenedIfNeeded()
                     await loadArticleContent()
                 }
             }
@@ -383,6 +384,38 @@ struct DocumentDetailView: View {
         isLoading = false
     }
     
+    /// Marks this document as read once opened (immediately updates local cache/UI,
+    /// then persists `opened_at` to the backend Postgres database).
+    private func markOpenedIfNeeded() async {
+        guard !article.isRead else { return }
+
+        let now = Date()
+        let docId = await effectiveDocumentId()
+
+        // 1. Persist locally & notify LibraryView immediately (works offline too)
+        LocalCacheStore.shared.updateArticleOpenedAt(
+            url: article.url,
+            documentId: docId,
+            openedAt: now
+        )
+        await MainActor.run {
+            NotificationCenter.default.post(
+                name: .articleReadStateChanged,
+                object: nil,
+                userInfo: [
+                    "url": article.url,
+                    "documentId": docId as Any,
+                    "openedAt": now
+                ]
+            )
+        }
+
+        // 2. Sync opened_at to backend DB when reachable
+        if let docId {
+            _ = await DocumentAPIService.shared.markDocumentRead(documentId: docId, isRead: true)
+        }
+    }
+
     /// Offline-first load of this document's AI insights: displays locally cached
     /// markdown immediately when available, then silently refreshes from the backend
     /// and updates the on-device cache.

@@ -64,5 +64,80 @@ class DocumentAPIService {
         }
         return document.aiMarkdownContent != nil && !document.aiMarkdownContent!.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
+
+    /// Marks a document as read (recording `opened_at` on the backend) or unread (`isRead = false`).
+    func markDocumentRead(documentId: String, isRead: Bool = true) async -> DocumentData? {
+        logger.info("📖 DocumentAPIService: Marking document \(documentId) as \(isRead ? "read" : "unread")")
+        do {
+            let endpoint = "/documents/\(documentId)/read?is_read=\(isRead ? "true" : "false")"
+            let (data, statusCode) = try await httpClient.post(endpoint: endpoint, body: nil, requiresAuth: true)
+            if statusCode == 200 {
+                return try? JSONDecoder().decode(DocumentData.self, from: data)
+            } else {
+                logger.warning("⚠️ DocumentAPIService: markDocumentRead returned status \(statusCode)")
+                return nil
+            }
+        } catch {
+            logger.warning("⚠️ DocumentAPIService: markDocumentRead failed: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    /// Triggers the backend daily newsletter pipeline for unread emails carrying the Gmail "Newsletters" label.
+    func runNewsletterAnalysis() async throws -> NewsletterAnalysisResponse {
+        logger.info("📰 DocumentAPIService: Triggering newsletter analysis job...")
+        let (data, statusCode) = try await httpClient.post(
+            endpoint: "/jobs/daily-newsletter-report",
+            body: nil,
+            requiresAuth: true,
+            timeout: 240.0
+        )
+
+        guard (200...299).contains(statusCode) else {
+            if let errorDict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let detail = errorDict["detail"] as? String {
+                throw NSError(
+                    domain: "NewsletterAnalysis",
+                    code: statusCode,
+                    userInfo: [NSLocalizedDescriptionKey: detail]
+                )
+            }
+            throw HTTPClientError.serverError(statusCode)
+        }
+
+        return try JSONDecoder().decode(NewsletterAnalysisResponse.self, from: data)
+    }
+}
+
+/// Summary returned by POST /jobs/daily-newsletter-report
+struct NewsletterAnalysisResponse: Decodable {
+    let status: String
+    let date: String?
+    let threadsFound: Int
+    let threadsProcessed: Int
+    let skipped: Int
+    let itemsSaved: Int
+    let documentsCreated: Int
+
+    enum CodingKeys: String, CodingKey {
+        case status
+        case date
+        case threadsFound = "threads_found"
+        case threadsProcessed = "threads_processed"
+        case skipped
+        case itemsSaved = "items_saved"
+        case documentsCreated = "documents_created"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        status = (try? c.decode(String.self, forKey: .status)) ?? "ok"
+        date = try? c.decodeIfPresent(String.self, forKey: .date)
+        threadsFound = (try? c.decode(Int.self, forKey: .threadsFound)) ?? 0
+        threadsProcessed = (try? c.decode(Int.self, forKey: .threadsProcessed)) ?? 0
+        skipped = (try? c.decode(Int.self, forKey: .skipped)) ?? 0
+        itemsSaved = (try? c.decode(Int.self, forKey: .itemsSaved)) ?? 0
+        documentsCreated = (try? c.decode(Int.self, forKey: .documentsCreated)) ?? 0
+    }
 }
 

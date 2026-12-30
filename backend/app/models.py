@@ -130,6 +130,10 @@ class Document(SQLModel, table=True):
 
     # Publication and processing
     publication_date: datetime = Field(default=None, nullable=True)
+    opened_at: Optional[datetime] = Field(
+        default=None,
+        sa_column=Column(DateTime(timezone=True), nullable=True),
+    )
 
     # Advanced metadata
     document_metadata: Optional[Dict[str, Any]] = Field(default=None, sa_column=Column(JSON))
@@ -157,6 +161,7 @@ class Document(SQLModel, table=True):
             "content_type": self.content_type,
             "authors": self.authors,
             "publication_date": self.publication_date,
+            "opened_at": self.opened_at,
             "site_name": self.site_name,
             "ai_is_about": self.ai_is_about,
             "ai_markdown_content": self.ai_markdown_content,

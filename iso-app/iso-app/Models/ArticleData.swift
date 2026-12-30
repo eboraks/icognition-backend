@@ -35,9 +35,38 @@ struct ArticleData: Codable, Identifiable {
     let newsletterSources: [String]
     let tags: [String]
 
+    // Read state (persisted on backend as document.opened_at)
+    let openedAt: Date?
+
+    var isRead: Bool {
+        openedAt != nil
+    }
+
     var isNewsletter: Bool {
         if contentSource?.lowercased() == "newsletter" { return true }
         return tags.contains { $0.lowercased() == "newsletter" }
+    }
+
+    /// Returns a copy of this article with an updated `openedAt` timestamp.
+    func withOpenedAt(_ date: Date?) -> ArticleData {
+        ArticleData(
+            url: url,
+            title: title,
+            domain: domain,
+            content: content,
+            metadata: metadata,
+            savedAt: savedAt,
+            backendBookmarkId: backendBookmarkId,
+            backendDocumentId: backendDocumentId,
+            aiMarkdownContent: aiMarkdownContent,
+            htmlFilePath: htmlFilePath,
+            hasLocalHTML: hasLocalHTML,
+            contentSource: contentSource,
+            newsletterCategory: newsletterCategory,
+            newsletterSources: newsletterSources,
+            tags: tags,
+            openedAt: date
+        )
     }
 
     /// Category + newsletter source labels (deduped, excluding the generic "Newsletter" badge)
@@ -68,7 +97,8 @@ struct ArticleData: Codable, Identifiable {
         contentSource: String? = nil,
         newsletterCategory: String? = nil,
         newsletterSources: [String] = [],
-        tags: [String] = []
+        tags: [String] = [],
+        openedAt: Date? = nil
     ) {
         self.url = url
         self.title = title
@@ -85,6 +115,7 @@ struct ArticleData: Codable, Identifiable {
         self.newsletterCategory = newsletterCategory
         self.newsletterSources = newsletterSources
         self.tags = tags
+        self.openedAt = openedAt
     }
     
     // Custom decoding to handle missing savedAt field and content field
@@ -120,6 +151,7 @@ struct ArticleData: Codable, Identifiable {
         self.newsletterCategory = try container.decodeIfPresent(String.self, forKey: .newsletterCategory)
         self.newsletterSources = try container.decodeIfPresent([String].self, forKey: .newsletterSources) ?? []
         self.tags = try container.decodeIfPresent([String].self, forKey: .tags) ?? []
+        self.openedAt = try container.decodeIfPresent(Date.self, forKey: .openedAt)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -128,6 +160,7 @@ struct ArticleData: Codable, Identifiable {
         case aiMarkdownContent
         case htmlFilePath, hasLocalHTML
         case contentSource, newsletterCategory, newsletterSources, tags
+        case openedAt
     }
 }
 
@@ -252,6 +285,7 @@ struct DocumentData: Codable {
     let description: String?
     let keywords: [String]?
     let documentMetadata: DocumentMetadataPayload?
+    let openedAt: String?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -268,6 +302,7 @@ struct DocumentData: Codable {
         case description
         case keywords
         case documentMetadata = "document_metadata"
+        case openedAt = "opened_at"
     }
 
     init(from decoder: Decoder) throws {
@@ -292,6 +327,7 @@ struct DocumentData: Codable {
             keywords = nil
         }
         documentMetadata = try? container.decodeIfPresent(DocumentMetadataPayload.self, forKey: .documentMetadata)
+        openedAt = try? container.decodeIfPresent(String.self, forKey: .openedAt)
     }
 }
 
@@ -374,6 +410,7 @@ struct AnyCodable: Codable {
 extension Notification.Name {
     static let contentProcessingCompleted = Notification.Name("contentProcessingCompleted")
     static let contentDidUpdate = Notification.Name("contentDidUpdate")
+    static let articleReadStateChanged = Notification.Name("articleReadStateChanged")
 }
 
 // MARK: - Backend Response Models

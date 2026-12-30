@@ -133,6 +133,17 @@ class DocumentsAPIService {
         let nlSources = metaPayload?.newsletterSources ?? []
         let tags = metaPayload?.tags ?? document.keywords ?? []
 
+        var openedAt: Date? = nil
+        if let openedAtString = document.openedAt {
+            if let parsed = dateFormatter.date(from: openedAtString) {
+                openedAt = parsed
+            } else {
+                let fallbackFormatter = ISO8601DateFormatter()
+                fallbackFormatter.timeZone = TimeZone(secondsFromGMT: 0)
+                openedAt = fallbackFormatter.date(from: openedAtString)
+            }
+        }
+
         return ArticleData(
             url: document.url ?? "",
             title: document.title ?? "Untitled",
@@ -146,7 +157,8 @@ class DocumentsAPIService {
             contentSource: effectiveContentSource,
             newsletterCategory: metaPayload?.category,
             newsletterSources: nlSources,
-            tags: tags
+            tags: tags,
+            openedAt: openedAt
         )
     }
 }

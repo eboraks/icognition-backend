@@ -77,6 +77,10 @@ final class LocalCacheStore {
         baseDirectoryURL()?.appendingPathComponent("articles.json")
     }
 
+    private func readOverridesFileURL() -> URL? {
+        baseDirectoryURL()?.appendingPathComponent("read_overrides.json")
+    }
+
     private func entityTreeFileURL() -> URL? {
         baseDirectoryURL()?.appendingPathComponent("entity_tree.json")
     }
@@ -141,35 +145,101 @@ final class LocalCacheStore {
                 }
             }
 
+            let readOverrides = loadReadOverridesUnlocked()
+
             let merged: [ArticleData] = articles.map { item in
                 let hasIncomingMD = !(item.aiMarkdownContent?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                let resolvedMD: String?
                 if hasIncomingMD {
+                    resolvedMD = item.aiMarkdownContent
+                } else if let docId = item.backendDocumentId, let cachedMD = existingMarkdownByDocId[docId] {
+                    resolvedMD = cachedMD
+                } else {
+                    resolvedMD = item.aiMarkdownContent
+                }
+
+                // Preserve local offline read timestamp if backend hasn't synced it yet
+                let canonicalKey = URLCanonical.clean(item.url)
+                let resolvedOpenedAt = item.openedAt ?? readOverrides[canonicalKey]
+
+                if resolvedMD == item.aiMarkdownContent && resolvedOpenedAt == item.openedAt {
                     return item
                 }
-                if let docId = item.backendDocumentId, let cachedMD = existingMarkdownByDocId[docId] {
-                    return ArticleData(
-                        url: item.url,
-                        title: item.title,
-                        domain: item.domain,
-                        content: item.content,
-                        metadata: item.metadata,
-                        savedAt: item.savedAt,
-                        backendBookmarkId: item.backendBookmarkId,
-                        backendDocumentId: item.backendDocumentId,
-                        aiMarkdownContent: cachedMD,
-                        htmlFilePath: item.htmlFilePath,
-                        hasLocalHTML: item.hasLocalHTML,
-                        contentSource: item.contentSource,
-                        newsletterCategory: item.newsletterCategory,
-                        newsletterSources: item.newsletterSources,
-                        tags: item.tags
-                    )
-                }
-                return item
+                return ArticleData(
+                    url: item.url,
+                    title: item.title,
+                    domain: item.domain,
+                    content: item.content,
+                    metadata: item.metadata,
+                    savedAt: item.savedAt,
+                    backendBookmarkId: item.backendBookmarkId,
+                    backendDocumentId: item.backendDocumentId,
+                    aiMarkdownContent: resolvedMD,
+                    htmlFilePath: item.htmlFilePath,
+                    hasLocalHTML: item.hasLocalHTML,
+                    contentSource: item.contentSource,
+                    newsletterCategory: item.newsletterCategory,
+                    newsletterSources: item.newsletterSources,
+                    tags: item.tags,
+                    openedAt: resolvedOpenedAt
+                )
             }
 
             writeBackendArticlesUnlocked(merged)
         }
+    }
+
+    /// Update the local read/unread state for an article (works immediately offline and online).
+    func updateArticleOpenedAt(url articleURL: String, documentId: String?, openedAt: Date?) {
+        queue.sync {
+            let targetKey = URLCanonical.clean(articleURL)
+
+            var overrides = loadReadOverridesUnlocked()
+            if let openedAt {
+                overrides[targetKey] = openedAt
+            } else {
+                overrides.removeValue(forKey: targetKey)
+            }
+            writeReadOverridesUnlocked(overrides)
+
+            var articles = loadBackendArticlesUnlocked()
+            var changed = false
+            for idx in articles.indices {
+                let matchesURL = URLCanonical.clean(articles[idx].url) == targetKey
+                let matchesDoc = documentId != nil && articles[idx].backendDocumentId == documentId
+                if matchesURL || matchesDoc {
+                    articles[idx] = articles[idx].withOpenedAt(openedAt)
+                    changed = true
+                }
+            }
+            if changed {
+                writeBackendArticlesUnlocked(articles)
+            }
+        }
+    }
+
+    /// Returns locally recorded read timestamps keyed by canonical URL (for offline captures too).
+    func loadReadOverrides() -> [String: Date] {
+        queue.sync {
+            loadReadOverridesUnlocked()
+        }
+    }
+
+    private func loadReadOverridesUnlocked() -> [String: Date] {
+        guard let url = readOverridesFileURL(),
+              let data = try? Data(contentsOf: url),
+              let decoded = try? makeDecoder().decode([String: Date].self, from: data) else {
+            return [:]
+        }
+        return decoded
+    }
+
+    private func writeReadOverridesUnlocked(_ overrides: [String: Date]) {
+        guard let url = readOverridesFileURL(),
+              let data = try? makeEncoder().encode(overrides) else {
+            return
+        }
+        try? data.write(to: url, options: .atomic)
     }
 
     private func writeBackendArticlesUnlocked(_ articles: [ArticleData]) {
@@ -246,7 +316,8 @@ final class LocalCacheStore {
                         contentSource: old.contentSource,
                         newsletterCategory: old.newsletterCategory,
                         newsletterSources: old.newsletterSources,
-                        tags: old.tags
+                        tags: old.tags,
+                        openedAt: old.openedAt
                     )
                     writeBackendArticlesUnlocked(articles)
                 }

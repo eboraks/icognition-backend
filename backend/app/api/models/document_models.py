@@ -65,6 +65,7 @@ class DocumentResponse(BaseModel):
     document_metadata: Optional[Dict[str, Any]] = None
     ai_is_about: Optional[str] = None
     ai_markdown_content: Optional[str] = None
+    opened_at: Optional[datetime] = None
 
     model_config = ConfigDict(from_attributes=True)
 
