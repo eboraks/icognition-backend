@@ -17,6 +17,7 @@ import base64
 import html as html_lib
 import os
 import re
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from email.utils import parseaddr, parsedate_to_datetime
@@ -424,7 +425,15 @@ def parse_gmail_thread(
 
 
 class GmailClient:
-    """Async-friendly wrapper around the Gmail REST API (OAuth 2.0 refresh token)."""
+    """
+    Async-friendly, thread-safe wrapper around the Gmail REST API (OAuth 2.0 refresh token).
+
+    ``google-api-python-client`` uses ``httplib2``, which is NOT thread-safe and causes
+    OpenSSL ``SSLError`` / segfaults when a single service object is shared across
+    ``asyncio.to_thread`` workers. We therefore share the refreshed ``Credentials`` under a
+    lock and maintain an isolated ``httplib2.Http`` + Gmail service per worker thread via
+    ``threading.local()``.
+    """
 
     def __init__(
         self,
@@ -436,44 +445,66 @@ class GmailClient:
         self._client_id = client_id or settings.GMAIL_CLIENT_ID
         self._client_secret = client_secret or settings.GMAIL_CLIENT_SECRET
         self._refresh_token = refresh_token or settings.GMAIL_REFRESH_TOKEN
-        self._service = None
+        self._creds = None
+        self._creds_lock = threading.Lock()
+        self._thread_local = threading.local()
         self._resolved_label_cache: Dict[str, str] = {}
+        self._label_lock = threading.Lock()
         self._profile_email: Optional[str] = None
 
+    def _get_credentials(self):
+        with self._creds_lock:
+            if self._creds is not None and self._creds.valid and not self._creds.expired:
+                return self._creds
+
+            missing = [
+                name
+                for name, val in (
+                    ("GMAIL_CLIENT_ID", self._client_id),
+                    ("GMAIL_CLIENT_SECRET", self._client_secret),
+                    ("GMAIL_REFRESH_TOKEN", self._refresh_token),
+                )
+                if not val
+            ]
+            if missing:
+                raise RuntimeError(
+                    f"Gmail OAuth credentials missing: {', '.join(missing)}. "
+                    "Configure them in environment variables / Secret Manager."
+                )
+
+            from google.auth.transport.requests import Request
+            from google.oauth2.credentials import Credentials
+
+            if self._creds is None:
+                self._creds = Credentials(
+                    token=None,
+                    refresh_token=self._refresh_token,
+                    token_uri="https://oauth2.googleapis.com/token",
+                    client_id=self._client_id,
+                    client_secret=self._client_secret,
+                    scopes=[GMAIL_MODIFY_SCOPE],
+                )
+            self._creds.refresh(Request())
+            return self._creds
+
     def _build_service(self):
-        if self._service is not None:
-            return self._service
+        service = getattr(self._thread_local, "service", None)
+        if service is not None:
+            # Ensure shared credentials haven't expired
+            self._get_credentials()
+            return service
 
-        missing = [
-            name
-            for name, val in (
-                ("GMAIL_CLIENT_ID", self._client_id),
-                ("GMAIL_CLIENT_SECRET", self._client_secret),
-                ("GMAIL_REFRESH_TOKEN", self._refresh_token),
-            )
-            if not val
-        ]
-        if missing:
-            raise RuntimeError(
-                f"Gmail OAuth credentials missing: {', '.join(missing)}. "
-                "Configure them in environment variables / Secret Manager."
-            )
-
-        from google.auth.transport.requests import Request
-        from google.oauth2.credentials import Credentials
+        import google_auth_httplib2
+        import httplib2
         from googleapiclient.discovery import build
 
-        creds = Credentials(
-            token=None,
-            refresh_token=self._refresh_token,
-            token_uri="https://oauth2.googleapis.com/token",
-            client_id=self._client_id,
-            client_secret=self._client_secret,
-            scopes=[GMAIL_MODIFY_SCOPE],
+        creds = self._get_credentials()
+        authed_http = google_auth_httplib2.AuthorizedHttp(
+            creds, http=httplib2.Http(timeout=30)
         )
-        creds.refresh(Request())
-        self._service = build("gmail", "v1", credentials=creds, cache_discovery=False)
-        return self._service
+        service = build("gmail", "v1", http=authed_http, cache_discovery=False)
+        self._thread_local.service = service
+        return service
 
     def _list_thread_ids_sync(self, query: str) -> List[str]:
         service = self._build_service()
@@ -484,7 +515,7 @@ class GmailClient:
             kwargs: Dict[str, Any] = {"userId": "me", "q": query, "maxResults": 100}
             if page_token:
                 kwargs["pageToken"] = page_token
-            resp = service.users().threads().list(**kwargs).execute()
+            resp = service.users().threads().list(**kwargs).execute(num_retries=3)
             for item in resp.get("threads") or []:
                 tid = item.get("id")
                 if tid:
@@ -501,7 +532,7 @@ class GmailClient:
             service.users()
             .threads()
             .get(userId="me", id=thread_id, format="full")
-            .execute()
+            .execute(num_retries=3)
         )
 
     def _resolve_or_create_label_id_sync(self, label_id: str, fallback_name: str = "Newsletters") -> str:
@@ -510,15 +541,19 @@ class GmailClient:
         (case-insensitive) or create the label automatically so archiving never
         fails with HTTP 400 Invalid label.
         """
-        if label_id in self._resolved_label_cache:
-            return self._resolved_label_cache[label_id]
+        with self._label_lock:
+            if label_id in self._resolved_label_cache:
+                return self._resolved_label_cache[label_id]
 
         service = self._build_service()
-        labels = (service.users().labels().list(userId="me").execute()).get("labels") or []
+        labels = (
+            service.users().labels().list(userId="me").execute(num_retries=3)
+        ).get("labels") or []
 
         for lbl in labels:
             if lbl.get("id") == label_id:
-                self._resolved_label_cache[label_id] = label_id
+                with self._label_lock:
+                    self._resolved_label_cache[label_id] = label_id
                 return label_id
 
         target_name = label_id if not label_id.startswith("Label_") else fallback_name
@@ -526,7 +561,8 @@ class GmailClient:
             if (lbl.get("name") or "").strip().lower() == target_name.lower():
                 found_id = str(lbl["id"])
                 logger.info("Resolved Gmail label %r -> %s", target_name, found_id)
-                self._resolved_label_cache[label_id] = found_id
+                with self._label_lock:
+                    self._resolved_label_cache[label_id] = found_id
                 return found_id
 
         created = (
@@ -540,11 +576,12 @@ class GmailClient:
                     "messageListVisibility": "show",
                 },
             )
-            .execute()
+            .execute(num_retries=3)
         )
         created_id = str(created["id"])
         logger.info("Created missing Gmail label %r -> %s", target_name, created_id)
-        self._resolved_label_cache[label_id] = created_id
+        with self._label_lock:
+            self._resolved_label_cache[label_id] = created_id
         return created_id
 
     def _modify_thread_sync(
@@ -561,13 +598,13 @@ class GmailClient:
                 "addLabelIds": [effective_label_id],
                 "removeLabelIds": ["UNREAD", "INBOX"],
             },
-        ).execute()
+        ).execute(num_retries=3)
 
     def _get_profile_email_sync(self) -> Optional[str]:
         if self._profile_email is not None:
             return self._profile_email
         service = self._build_service()
-        profile = service.users().getProfile(userId="me").execute()
+        profile = service.users().getProfile(userId="me").execute(num_retries=3)
         email_addr = (profile.get("emailAddress") or "").strip()
         self._profile_email = email_addr or None
         return self._profile_email

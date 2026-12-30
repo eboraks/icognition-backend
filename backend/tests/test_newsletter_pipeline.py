@@ -475,3 +475,45 @@ async def test_verify_newsletter_job_caller_accepts_firebase_bearer_token(monkey
         "email": "eboraks@gmail.com",
     }
     mock_verify.assert_awaited_once_with("fake-firebase-id-token")
+
+
+def test_gmail_client_isolates_http_service_per_thread(monkeypatch):
+    import concurrent.futures
+    import threading
+    from unittest.mock import MagicMock
+
+    import googleapiclient.discovery as discovery_mod
+    from app.services.gmail_service import GmailClient
+
+    client = GmailClient(client_id="cid", client_secret="csec", refresh_token="rtok")
+    fake_creds = MagicMock(valid=True, expired=False)
+    monkeypatch.setattr(client, "_get_credentials", lambda: fake_creds)
+
+    created_services = []
+    lock = threading.Lock()
+
+    def _fake_build(api, version, *, http, cache_discovery):
+        svc = MagicMock(name=f"svc-{id(http)}")
+        svc._http_obj = http
+        with lock:
+            created_services.append((threading.get_ident(), svc, http))
+        return svc
+
+    monkeypatch.setattr(discovery_mod, "build", _fake_build)
+
+    barrier = threading.Barrier(3)
+
+    def _worker():
+        barrier.wait()
+        s1 = client._build_service()
+        s2 = client._build_service()
+        assert s1 is s2  # Reused within same thread
+        return id(s1), id(s1._http_obj)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+        results = [f.result() for f in [pool.submit(_worker) for _ in range(3)]]
+
+    service_ids = {r[0] for r in results}
+    http_ids = {r[1] for r in results}
+    assert len(service_ids) == 3
+    assert len(http_ids) == 3
